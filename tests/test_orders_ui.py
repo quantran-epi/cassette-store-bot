@@ -164,8 +164,17 @@ def test_build_order_detail_keyboard_copy_buttons_and_callbacks():
     kb = build_order_detail_keyboard(order, date_str="2026-10-24", page=1)
     assert isinstance(kb, InlineKeyboardMarkup)
     flat_collapsed = [btn.callback_data for row in kb.inline_keyboard for btn in row if btn.callback_data]
-    assert "ord_st:101:DANG_LAM" in flat_collapsed
-    assert "ord_act:view_photo:101" in flat_collapsed
+    status_row = [
+        btn for row in kb.inline_keyboard for btn in row
+        if btn.callback_data and btn.callback_data.startswith("ord_st:101:")
+    ]
+    assert [btn.callback_data for btn in status_row] == [
+        "ord_st:101:DA_DONG_GOI",
+        "ord_st:101:DA_GIAO",
+    ]
+    assert [btn.text for btn in status_row] == ["📦 Đã đóng gói", "✅ Đã giao thành công"]
+    assert status_row[0] in kb.inline_keyboard[0] and status_row[1] in kb.inline_keyboard[0]
+    assert "ord_act:view_photo:101" not in flat_collapsed
     assert "ord_act:ship_helper:101" in flat_collapsed
     assert "ord_act:more:101" in flat_collapsed
     assert "ord_bk:2026-10-24:1" in flat_collapsed
@@ -173,6 +182,20 @@ def test_build_order_detail_keyboard_copy_buttons_and_callbacks():
     # Expanded mode: contains CopyTextButtons and full actions
     kb_exp = build_order_detail_keyboard(order, date_str="2026-10-24", page=1, expanded=True)
     flat_buttons = [btn for row in kb_exp.inline_keyboard for btn in row]
+    exp_callbacks = [btn.callback_data for btn in flat_buttons if btn.callback_data]
+    assert [cb for cb in exp_callbacks if cb.startswith("ord_st:101:")] == [
+        "ord_st:101:DA_DONG_GOI",
+        "ord_st:101:DA_GIAO",
+    ]
+    photo_row = next(
+        row for row in kb_exp.inline_keyboard
+        if any(btn.callback_data == "ord_act:add_photo:101" for btn in row)
+    )
+    assert [btn.callback_data for btn in photo_row] == [
+        "ord_act:view_photo:101",
+        "ord_act:add_photo:101",
+    ]
+    assert [btn.text for btn in photo_row] == ["🖼️ Xem 1 ảnh", "➕ Gửi thêm ảnh"]
 
     # Verify CopyTextButtons exist for phone, address, tracking
     copy_btns = [btn for btn in flat_buttons if btn.copy_text is not None]
@@ -187,6 +210,26 @@ def test_build_order_detail_keyboard_copy_buttons_and_callbacks():
     for btn in callback_btns:
         byte_len = len(btn.callback_data.encode("utf-8"))
         assert byte_len <= 64, f"callback_data '{btn.callback_data}' exceeds 64 bytes"
+
+
+@pytest.mark.parametrize(
+    ("status", "visible", "hidden"),
+    [
+        (OrderStatus.DA_DONG_GOI, "ord_st:101:DA_GIAO", "ord_st:101:DA_DONG_GOI"),
+        (OrderStatus.DA_GIAO, "ord_st:101:DA_DONG_GOI", "ord_st:101:DA_GIAO"),
+    ],
+)
+def test_order_detail_hides_current_status_button(status, visible, hidden):
+    """Current status button is omitted; the other fixed status stays visible."""
+    order = Order(
+        id=101, customer_name="Bác Tư", customer_phone="0912345678",
+        shipping_address="Hà Nội", items_text="Băng", status=status,
+    )
+    for expanded in (False, True):
+        kb = build_order_detail_keyboard(order, expanded=expanded)
+        callbacks = [btn.callback_data for row in kb.inline_keyboard for btn in row]
+        assert hidden not in callbacks
+        assert visible in callbacks
 
 
 def test_build_date_picker_keyboard():

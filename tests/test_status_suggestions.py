@@ -11,8 +11,18 @@ def test_get_suggested_next_statuses_dang_lam():
     """Verify suggestions for DANG_LAM include DA_DONG_GOI, DA_TAO_DON, HUY_DON."""
     suggestions = get_suggested_next_statuses(OrderStatus.DANG_LAM)
     status_values = [s[0] for s in suggestions]
+    labels = [s[1] for s in suggestions]
     assert OrderStatus.DA_DONG_GOI in status_values
     assert OrderStatus.HUY_DON in status_values
+    assert "📑 Đã tạo mã đơn" in labels
+    assert "📑 Đã tạo đơn ship" not in labels
+
+
+def test_get_suggested_next_statuses_da_dong_goi():
+    """DA_TAO_DON suggestion uses the new 'Đã tạo mã đơn' label."""
+    labels = [label for _status, label in get_suggested_next_statuses(OrderStatus.DA_DONG_GOI)]
+    assert "📑 Đã tạo mã đơn" in labels
+    assert "📑 Đã tạo đơn ship" not in labels
 
 
 def test_get_suggested_next_statuses_cho_lam():

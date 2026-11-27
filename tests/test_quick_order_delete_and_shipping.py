@@ -65,7 +65,7 @@ async def test_update_order_tracking_auto_advances_status(test_db):
 
 
 def test_order_detail_keyboard_has_shipping_and_delete_buttons():
-    """Verify order detail keyboard includes Tạo đơn vận chuyển and Xoá đơn."""
+    """Verify order detail keyboard includes Tạo mã đơn and Xoá đơn."""
     order = Order(
         id=99,
         customer_name="Bác Ba",
@@ -98,7 +98,7 @@ def test_shipping_helper_card_and_keyboard_cod():
         payment_method="COD",
     )
     card = build_shipping_helper_card(order)
-    assert "HỖ TRỢ TẠO ĐƠN VẬN CHUYỂN #88" in card
+    assert "HỖ TRỢ TẠO MÃ ĐƠN #88" in card
     assert "Nguyễn Văn A" in card
     assert "0988776655" in card
     assert "Cho xem hàng, KHÔNG DÙNG THỬ" in card
@@ -177,7 +177,7 @@ async def test_handle_order_action_ship_helper_and_delete(test_db):
     query_ship.answer.assert_called_once()
     query_ship.edit_message_text.assert_called_once()
     call_args = query_ship.edit_message_text.call_args[1]
-    assert "HỖ TRỢ TẠO ĐƠN VẬN CHUYỂN" in call_args["text"]
+    assert "HỖ TRỢ TẠO MÃ ĐƠN" in call_args["text"]
 
     # 2. Test del_prompt callback (confirmation dialog)
     query_prompt = AsyncMock()
