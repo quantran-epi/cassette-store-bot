@@ -32,7 +32,7 @@ See: .planning/PROJECT.md (updated 2026-10-25)
 Phase: 08 (containerization-kubernetes-deployment) — COMPLETED
 Plan: 3 of 3
 Status: All 3 plans complete, verified with 321 passing tests
-Last activity: 2026-11-27 - Completed quick task 261127-qvs: notify ADMIN/SUPER_ADMIN when an order is delivered
+Last activity: 2026-11-27 - Completed quick task 261127-tvu: đổi UI chi tiết đơn với 2 nút trạng thái cố định và nhãn Tạo mã đơn
 
 Progress: [██████████] 100% (Phase 08)
 
@@ -118,3 +118,4 @@ Recent decisions affecting current work:
 | 25 | Task Slug: `261104-bv9-milestone-broadcast-admin-only` · Sửa broadcast chúc mừng mốc kỷ lục chỉ gửi cho ADMIN và SUPER_ADMIN thay vì toàn bộ whitelist | 2026-11-04 | — | Complete ✓ | — |
 | 261115-ga1 | Replace today quick menu with pending orders; preserve earlier card changes; 75 focused tests passed; full suite has unrelated healthcheck failure | 2026-11-15 | 7ead9e1 | — | [261115-ga1-replace-today-quick-menu-button-with-pen](./quick/261115-ga1-replace-today-quick-menu-button-with-pen/) |
 | 261127-qvs | Khi đơn hàng chuyển sang trạng thái đã giao thành công, gửi tin nhắn thông báo cho các user có level admin trở lên | 2026-11-27 | 0679b2e | Complete ✓ | [261127-qvs-khi-n-h-ng-chuy-n-sang-tr-ng-th-i-giao-t](./quick/261127-qvs-khi-n-h-ng-chuy-n-sang-tr-ng-th-i-giao-t/) |
+| 261127-tvu | Đổi UI chi tiết đơn: 2 nút cố định 📦 Đã đóng gói / ✅ Đã giao thành công (ẩn nút trùng trạng thái), chuyển xem ảnh vào Thao tác khác, đổi tên Tạo mã đơn / Đã tạo mã đơn | 2026-11-27 | b00708b | Complete ✓ | [261127-tvu-i-ui-chi-ti-t-n-collapsed-expanded-hi-n-](./quick/261127-tvu-i-ui-chi-ti-t-n-collapsed-expanded-hi-n-/) |
