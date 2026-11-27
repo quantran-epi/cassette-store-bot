@@ -5,10 +5,12 @@ from datetime import datetime, timezone
 from typing import Any
 from zoneinfo import ZoneInfo
 
+import aiosqlite
 from telegram import Bot, InlineKeyboardButton, InlineKeyboardMarkup
 from telegram.error import TelegramError
 
 from src.bot.keyboards import DIVIDER
+from src.db.admin import get_admin_user_ids
 from src.models.order import Order
 
 logger = logging.getLogger(__name__)
@@ -168,6 +170,61 @@ def format_order_shipping_label_broadcast(order: Order, operator_name: str | Non
         f"{DIVIDER}\n"
         f"<i>Chờ shipper lấy hàng!</i>"
     )
+
+
+def format_order_delivered_broadcast(order: Order, operator_name: str | None = None) -> str:
+    """Format notification when an order is delivered (DA_GIAO)."""
+    operator = f" (bởi {html.escape(operator_name)})" if operator_name else ""
+    total_fmt = f"{order.total_amount:,} đ".replace(",", ".")
+    cod_fmt = f"{order.cod_amount:,} đ".replace(",", ".")
+    track_str = (
+        f"<code>{html.escape(order.tracking_code)}</code>"
+        if order.tracking_code
+        else "<i>(Chưa cập nhật mã)</i>"
+    )
+    return (
+        f"✅ <b>ĐƠN HÀNG ĐÃ GIAO THÀNH CÔNG</b> #{order.id}{operator}\n"
+        f"{DIVIDER}\n"
+        f"👤 <b>KHÁCH:</b> {html.escape(order.customer_name)} ({html.escape(order.customer_phone)})\n"
+        f"📼 <b>BĂNG CASSETTE:</b> {html.escape(order.items_text)}\n"
+        f"📍 <b>ĐỊA CHỈ:</b> {html.escape(order.shipping_address)}\n"
+        f"🚚 <b>MÃ VẬN ĐƠN:</b> {track_str}\n"
+        f"💰 <b>TỔNG TIỀN:</b> <b>{total_fmt}</b> | 💵 <b>COD:</b> <b>{cod_fmt}</b>\n"
+        f"{DIVIDER}\n"
+        f"<i>Đơn hàng đã hoàn tất. Cảm ơn bác đã xử lý!</i>"
+    )
+
+
+async def broadcast_order_delivered_notification(
+    bot: Bot,
+    db: aiosqlite.Connection,
+    orders: Order | Iterable[Order],
+    exclude_user_id: int | None = None,
+    admin_ids: Iterable[int] | None = None,
+) -> int:
+    """Notify ADMIN/SUPER_ADMIN users when orders are delivered. Never blocks the status write."""
+    if admin_ids is not None:
+        target_ids: Iterable[int] = set(admin_ids)
+    else:
+        try:
+            target_ids = await get_admin_user_ids(db)
+        except Exception as e:
+            logger.warning("Failed to resolve admin IDs for delivered notice: %s", e)
+            return 0
+
+    order_list = [orders] if isinstance(orders, Order) else list(orders)
+    sent_count = 0
+    for order in order_list:
+        if order.id is None:
+            continue
+        sent_count += await broadcast_to_whitelist(
+            bot,
+            target_ids,
+            format_order_delivered_broadcast(order),
+            reply_markup=build_order_view_button(order.id),
+            exclude_user_id=exclude_user_id,
+        )
+    return sent_count
 
 
 def format_reminder_broadcast(reminder_dict: dict) -> str:

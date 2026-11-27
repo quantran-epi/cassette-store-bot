@@ -128,7 +128,3 @@ async def test_status_callback_delivered_notifies_admin_only(test_db):
     assert kwargs["chat_id"] == 101
     assert "#" + str(oid) in kwargs["text"]
     assert kwargs["reply_markup"].inline_keyboard[0][0].callback_data == f"ord_v:{oid}"
-
-
-if __name__ == "__main__":
-    pytest.main([__file__, "-q"])
