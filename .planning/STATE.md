@@ -5,8 +5,8 @@ current_phase: 08
 current_phase_name: containerization-kubernetes-deployment
 status: completed
 last_updated: "2026-11-15T04:53:00.963Z"
-last_activity: 2026-10-29
-last_activity_desc: "Completed quick task 261029-eaa: migrate legacy JSON blob safely into SQLite"
+last_activity: 2026-11-27
+last_activity_desc: "Completed quick task 261127-qvs: notify ADMIN/SUPER_ADMIN when an order is delivered"
 state_head: 7ead9e1f3e85d35667b128d09fb053876227d804
 progress:
   total_phases: 8
@@ -32,7 +32,7 @@ See: .planning/PROJECT.md (updated 2026-10-25)
 Phase: 08 (containerization-kubernetes-deployment) — COMPLETED
 Plan: 3 of 3
 Status: All 3 plans complete, verified with 321 passing tests
-Last activity: 2026-11-15 - Completed quick task 261115-ga1: replace today quick menu with pending orders; preserve earlier card changes
+Last activity: 2026-11-27 - Completed quick task 261127-qvs: notify ADMIN/SUPER_ADMIN when an order is delivered
 
 Progress: [██████████] 100% (Phase 08)
 
@@ -117,3 +117,4 @@ Recent decisions affecting current work:
 | 24 | Task Slug: `261031-shop-milestone-broadcast` · Mốc chúc mừng broadcast tự động kèm pháo hoa Telegram; cấu hình tuần/tháng/năm/toàn bộ, số đơn/doanh thu, lọc đơn DA_GIAO hoặc mọi đơn; admin wizard & AI gợi ý lời chúc | 2026-10-31 | — | Complete ✓ | — |
 | 25 | Task Slug: `261104-bv9-milestone-broadcast-admin-only` · Sửa broadcast chúc mừng mốc kỷ lục chỉ gửi cho ADMIN và SUPER_ADMIN thay vì toàn bộ whitelist | 2026-11-04 | — | Complete ✓ | — |
 | 261115-ga1 | Replace today quick menu with pending orders; preserve earlier card changes; 75 focused tests passed; full suite has unrelated healthcheck failure | 2026-11-15 | 7ead9e1 | — | [261115-ga1-replace-today-quick-menu-button-with-pen](./quick/261115-ga1-replace-today-quick-menu-button-with-pen/) |
+| 261127-qvs | Khi đơn hàng chuyển sang trạng thái đã giao thành công, gửi tin nhắn thông báo cho các user có level admin trở lên | 2026-11-27 | 0679b2e | Complete ✓ | [261127-qvs-khi-n-h-ng-chuy-n-sang-tr-ng-th-i-giao-t](./quick/261127-qvs-khi-n-h-ng-chuy-n-sang-tr-ng-th-i-giao-t/) |
