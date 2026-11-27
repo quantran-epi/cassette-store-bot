@@ -229,32 +229,21 @@ def build_order_detail_keyboard(
     if show_back is None:
         show_back = bool(back_callback_data or date_str)
 
-    # 1. Natural next status suggestion row (D-06)
-    if order.status in NEXT_STATUS_MAP:
-        next_status, label = NEXT_STATUS_MAP[order.status]
-        buttons.append(
-            [
-                InlineKeyboardButton(
-                    label,
-                    callback_data=f"ord_st:{order.id}:{next_status.value}",
-                )
-            ]
+    # 1. Fixed status shortcuts, shared by collapsed and expanded modes
+    status_row = [
+        InlineKeyboardButton(label, callback_data=f"ord_st:{order.id}:{target.value}")
+        for target, label in (
+            (OrderStatus.DA_DONG_GOI, "📦 Đã đóng gói"),
+            (OrderStatus.DA_GIAO, "✅ Đã giao thành công"),
         )
+        if order.status != target
+    ]
+    if status_row:
+        buttons.append(status_row)
 
     if not expanded:
         # Collapsed mode: only essential buttons
-        # 2. Photos row (ONLY if order has photos)
-        if order.photo_file_ids:
-            buttons.append(
-                [
-                    InlineKeyboardButton(
-                        f"🖼️ Xem {len(order.photo_file_ids)} ảnh",
-                        callback_data=f"ord_act:view_photo:{order.id}",
-                    )
-                ]
-            )
-
-        # 3. Shipping helper row (1-tap dispatch copy for carrier apps)
+        # 2. Shipping helper row (1-tap dispatch copy for carrier apps)
         buttons.append(
             [
                 InlineKeyboardButton(
