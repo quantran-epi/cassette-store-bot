@@ -34,7 +34,7 @@ STATUS_NAMES: dict[OrderStatus, str] = {
     OrderStatus.CHO_LAM: "⏳ Chờ làm",
     OrderStatus.DANG_LAM: "🛠️ Đang làm",
     OrderStatus.DA_DONG_GOI: "📦 Đã đóng gói",
-    OrderStatus.DA_TAO_DON: "📑 Đã tạo đơn ship",
+    OrderStatus.DA_TAO_DON: "📑 Đã tạo mã đơn",
     OrderStatus.SHIPPER_DA_LAY: "🚚 Shipper đã lấy",
     OrderStatus.DA_GIAO: "✅ Đã giao thành công",
     OrderStatus.BOM_HANG: "🚫 Bom hàng",
@@ -66,7 +66,7 @@ def to_vn_datetime(dt: datetime | None) -> datetime | None:
 NEXT_STATUS_MAP: dict[OrderStatus, tuple[OrderStatus, str]] = {
     OrderStatus.CHO_LAM: (OrderStatus.DANG_LAM, "▶️ Bắt đầu làm"),
     OrderStatus.DANG_LAM: (OrderStatus.DA_DONG_GOI, "📦 Đã đóng gói xong"),
-    OrderStatus.DA_DONG_GOI: (OrderStatus.DA_TAO_DON, "📑 Đã tạo đơn ship"),
+    OrderStatus.DA_DONG_GOI: (OrderStatus.DA_TAO_DON, "📑 Đã tạo mã đơn"),
     OrderStatus.DA_TAO_DON: (OrderStatus.SHIPPER_DA_LAY, "🚚 Shipper đã lấy"),
     OrderStatus.SHIPPER_DA_LAY: (OrderStatus.DA_GIAO, "✅ Đã giao thành công"),
 }
@@ -247,7 +247,7 @@ def build_order_detail_keyboard(
         buttons.append(
             [
                 InlineKeyboardButton(
-                    "🚚 Tạo đơn vận chuyển",
+                    "🚚 Tạo mã đơn",
                     callback_data=f"ord_act:ship_helper:{order.id}",
                 )
             ]
@@ -345,7 +345,7 @@ def build_order_detail_keyboard(
     buttons.append(
         [
             InlineKeyboardButton(
-                "🚚 Tạo đơn vận chuyển",
+                "🚚 Tạo mã đơn",
                 callback_data=f"ord_act:ship_helper:{order.id}",
             )
         ]
@@ -450,7 +450,7 @@ def build_shipping_helper_card(order: Order) -> str:
     shipping_note = "Cho xem hàng, KHÔNG DÙNG THỬ" if is_cod else "Cho xem hàng"
 
     lines = [
-        f"🚚 <b>HỖ TRỢ TẠO ĐƠN VẬN CHUYỂN #{order.id}</b>",
+        f"🚚 <b>HỖ TRỢ TẠO MÃ ĐƠN #{order.id}</b>",
         DIVIDER,
         f"👤 <b>Khách hàng:</b> {cust_name}",
         f"📞 <b>Số điện thoại:</b> <code>{phone}</code>",
@@ -1281,11 +1281,11 @@ def get_suggested_next_statuses(
         ],
         OrderStatus.DANG_LAM: [
             (OrderStatus.DA_DONG_GOI, "📦 Đã đóng gói xong"),
-            (OrderStatus.DA_TAO_DON, "📑 Đã tạo đơn ship"),
+            (OrderStatus.DA_TAO_DON, "📑 Đã tạo mã đơn"),
             (OrderStatus.HUY_DON, "❌ Huỷ đơn này"),
         ],
         OrderStatus.DA_DONG_GOI: [
-            (OrderStatus.DA_TAO_DON, "📑 Đã tạo đơn ship"),
+            (OrderStatus.DA_TAO_DON, "📑 Đã tạo mã đơn"),
             (OrderStatus.SHIPPER_DA_LAY, "🚚 Shipper đã lấy"),
             (OrderStatus.HUY_DON, "❌ Huỷ đơn này"),
         ],
