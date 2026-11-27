@@ -525,7 +525,14 @@ async def handle_mutation_callback(
 
             if new_st == OrderStatus.DA_GIAO:
                 from src.services.milestones import check_and_trigger_milestones
+                from src.services.notifications import broadcast_order_delivered_notification
 
+                await broadcast_order_delivered_notification(
+                    bot=context.bot,
+                    db=active_db,
+                    orders=fresh_order,
+                    exclude_user_id=user_id,
+                )
                 try:
                     await check_and_trigger_milestones(
                         bot=context.bot,

@@ -479,7 +479,19 @@ async def handle_bulk_callback(update: Update, context: ContextTypes.DEFAULT_TYP
 
             if target_status == OrderStatus.DA_GIAO and updated_ids:
                 from src.services.milestones import check_and_trigger_milestones
+                from src.services.notifications import broadcast_order_delivered_notification
 
+                delivered_orders = [
+                    fresh
+                    for oid in updated_ids
+                    if (fresh := await get_order_by_id(active_db, oid)) is not None
+                ]
+                await broadcast_order_delivered_notification(
+                    bot=context.bot,
+                    db=active_db,
+                    orders=delivered_orders,
+                    exclude_user_id=user.id if user else None,
+                )
                 try:
                     await check_and_trigger_milestones(
                         bot=context.bot,

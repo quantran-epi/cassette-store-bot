@@ -318,7 +318,14 @@ async def handle_order_status_callback(update: Update, context: ContextTypes.DEF
 
             if target_status == OrderStatus.DA_GIAO:
                 from src.services.milestones import check_and_trigger_milestones
+                from src.services.notifications import broadcast_order_delivered_notification
 
+                await broadcast_order_delivered_notification(
+                    bot=context.bot,
+                    db=active_db,
+                    orders=updated_order,
+                    exclude_user_id=user.id if user else None,
+                )
                 try:
                     await check_and_trigger_milestones(
                         bot=context.bot,
