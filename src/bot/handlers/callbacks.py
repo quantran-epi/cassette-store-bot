@@ -63,8 +63,12 @@ async def handle_order_callback(update: Update, context: ContextTypes.DEFAULT_TY
     if not query or not query.data:
         return
 
-    # Answer callback query immediately to avoid 30-second spinning loader
-    await query.answer()
+    # Answer callback query immediately to avoid 30-second spinning loader.
+    # A slow earlier handler can let the query expire; that must never abort the action.
+    try:
+        await query.answer()
+    except BadRequest as e:
+        logger.warning("Callback answer skipped: %s", e)
 
     match = CALLBACK_PATTERN.match(query.data)
     if not match:

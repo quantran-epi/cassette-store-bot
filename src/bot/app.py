@@ -178,6 +178,40 @@ async def _alert_admin(context: ContextTypes.DEFAULT_TYPE, text: str) -> None:
         logging.getLogger(__name__).exception("Failed to alert admin about LLM health")
 
 
+async def error_handler(update: object, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Last-resort handler: an uncaught exception must leave a trace on disk.
+
+    Without it PTB only writes 'No error handlers are registered' to stdout, so a
+    failing update is invisible to the incident monitor.
+    """
+    from src.services.incident import report_incident
+
+    exc = context.error
+    logger = logging.getLogger(__name__)
+    logger.error("Unhandled exception in update handler", exc_info=exc)
+
+    settings = context.bot_data.get("settings")
+    chat_id = None
+    raw_text = ""
+    if isinstance(update, Update):
+        effective_chat = update.effective_chat
+        chat_id = effective_chat.id if effective_chat else None
+        if update.message and update.message.text:
+            raw_text = update.message.text
+        elif update.callback_query and update.callback_query.data:
+            raw_text = update.callback_query.data
+
+    await report_incident(
+        bot=context.bot,
+        chat_id=chat_id,
+        stage="unhandled_update",
+        title=f"{type(exc).__name__}: {str(exc)[:200]}",
+        raw_text=raw_text,
+        exc=exc if isinstance(exc, BaseException) else None,
+        admin_chat_id=getattr(settings, "telegram_super_admin_id", None),
+    )
+
+
 def schedule_llm_health_job(app: Application) -> None:
     """Run a model healthcheck every 10 minutes and self-heal on failure."""
     jq = getattr(app, "job_queue", None)
@@ -704,5 +738,6 @@ def build_application(settings: Settings, db: aiosqlite.Connection | None = None
         MessageHandler(filters.TEXT & ~filters.COMMAND, handle_text_order),
         group=0,
     )
+    app.add_error_handler(error_handler)
 
     return app

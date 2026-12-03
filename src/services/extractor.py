@@ -3,13 +3,18 @@ import re
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
-from openai import AsyncOpenAI, BadRequestError
-from pydantic import BaseModel, Field
+from openai import AsyncOpenAI
+from pydantic import BaseModel, Field, ValidationError
 
 from src.models.extractor import ExtractedOrder
 
 logger = logging.getLogger(__name__)
 VN_TZ = ZoneInfo("Asia/Ho_Chi_Minh")
+
+# One tier costs this long at most. The old 10s budget was under the gateway's real
+# latency (~17-50s for a long order), so both tiers timed out and the order degraded.
+# Tier 1+2 worst case stays under Telegram's 60s callback window.
+LLM_TIMEOUT_SECONDS = 25.0
 
 VN_WEEKDAYS = {
     0: "Thứ 2 (Thứ Hai)",
@@ -156,6 +161,17 @@ def _clean_json_markdown(text: str) -> str:
     if match:
         return match.group(0).strip()
     return cleaned.strip()
+
+
+def _validate_tolerant(content: str | None) -> ExtractedOrder | None:
+    """Parse pre-cleaned JSON; return None instead of raising on a bad payload."""
+    if not content:
+        return None
+    try:
+        return ExtractedOrder.model_validate_json(_clean_json_markdown(content))
+    except ValidationError as e:
+        logger.warning("LLM JSON rejected by schema: %s", e)
+        return None
 
 
 # Regex fallback safety net
@@ -374,6 +390,7 @@ async def extract_order_from_text(
     ]
 
     result: ExtractedOrder | None = None
+    last_error: Exception | None = None
 
     # Tier 1: Try strict structured output parsing
     try:
@@ -381,16 +398,24 @@ async def extract_order_from_text(
             model=model_id,
             messages=messages,
             response_format=ExtractedOrder,
-            timeout=10.0,
+            timeout=LLM_TIMEOUT_SECONDS,
         )
         parsed = response.choices[0].message.parsed
         if parsed:
             result = parsed
         else:
-            raw_content = response.choices[0].message.content
-            if raw_content:
-                result = ExtractedOrder.model_validate_json(_clean_json_markdown(raw_content))
-    except (BadRequestError, Exception) as e:
+            result = _validate_tolerant(response.choices[0].message.content)
+    except ValidationError as e:
+        # Gateways that ignore response_format still return the JSON, wrapped in a
+        # ```json fence. The payload is already paid for: parse it instead of paying
+        # for a second (slow) call — that second call is what times out in practice.
+        raw = (e.errors() or [{}])[0].get("input")
+        result = _validate_tolerant(raw if isinstance(raw, str) else None)
+        if result is None:
+            last_error = e
+            logger.warning("Tier 1 structured output failed, falling back to JSON mode: %s", e)
+    except Exception as e:
+        last_error = e
         logger.warning("Tier 1 structured output failed, falling back to JSON mode: %s", e)
 
     # Tier 2: Fallback to standard json_object response format
@@ -400,14 +425,14 @@ async def extract_order_from_text(
                 model=model_id,
                 messages=messages,
                 response_format={"type": "json_object"},
-                timeout=10.0,
+                timeout=LLM_TIMEOUT_SECONDS,
             )
             content = response.choices[0].message.content
             if content:
-                cleaned_json = _clean_json_markdown(content)
-                logger.info("Tier 2 extracted raw JSON: %s", _redact_pii(cleaned_json))
-                result = ExtractedOrder.model_validate_json(cleaned_json)
+                logger.info("Tier 2 extracted raw JSON: %s", _redact_pii(content))
+            result = _validate_tolerant(content)
         except Exception as e:
+            last_error = e
             logger.error("Tier 2 LLM extraction failed: %s", e)
 
     # If extraction succeeded, apply deterministic fallbacks.
@@ -422,16 +447,22 @@ async def extract_order_from_text(
         new_model = await failover_active_model(bot_data)
         if new_model:
             logger.error("LLM_FAILOVER_RETRY: retrying extraction with %s", new_model)
-            retried = await extract_order_from_text(client, new_model, text)
+            retried = await extract_order_from_text(client, new_model, text, bot_data)
             if retried:
                 return retried
 
-    # If LLM completely failed (gateway timeout/error), try deterministic bare-minimum extraction
+    # If LLM completely failed (gateway timeout/error), try deterministic bare-minimum extraction.
+    # The stub is flagged so the handler reports an incident instead of showing the user a
+    # preview card with no name, address or items.
     phone = _find_phone_in_text(text)
     if phone:
         logger.error("LLM_SALVAGE: only phone recovered, order fields missing")
         bare_order = ExtractedOrder(customer_phone=phone)
+        bare_order.salvage_only = True
         return _apply_deterministic_fallbacks(bare_order, text)
+
+    if last_error is not None:
+        logger.error("LLM_EXTRACTION_EXHAUSTED: %s", last_error)
 
     return None
 

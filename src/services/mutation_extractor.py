@@ -4,7 +4,8 @@ from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
 import aiosqlite
-from openai import AsyncOpenAI, BadRequestError
+from openai import AsyncOpenAI
+from pydantic import ValidationError
 
 from src.models.mutation import OrderMutationDelta
 from src.models.order import Order
@@ -163,7 +164,17 @@ async def extract_mutation_delta(
             raw_content = response.choices[0].message.content
             if raw_content:
                 result = OrderMutationDelta.model_validate_json(_clean_json_markdown(raw_content))
-    except (BadRequestError, Exception) as e:
+    except ValidationError as e:
+        # Fenced-but-complete JSON: salvage it instead of paying for a second call.
+        raw = (e.errors() or [{}])[0].get("input")
+        if isinstance(raw, str):
+            try:
+                result = OrderMutationDelta.model_validate_json(_clean_json_markdown(raw))
+            except ValidationError:
+                result = None
+        if result is None:
+            logger.warning("Tier 1 mutation parse failed, falling back to JSON mode: %s", e)
+    except Exception as e:
         logger.warning("Tier 1 mutation parse failed, falling back to JSON mode: %s", e)
 
     # Tier 2: Fallback to standard json_object response format

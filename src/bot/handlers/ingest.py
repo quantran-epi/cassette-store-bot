@@ -518,6 +518,22 @@ async def handle_text_order(update: Update, context: ContextTypes.DEFAULT_TYPE) 
         )
         return
 
+    # LLM died and only the phone was recovered: do not show a half-empty preview card
+    # the owner has to retype. Report it, then fall through so the user still gets a
+    # draft they can confirm — but the incident log now knows.
+    if extracted.salvage_only:
+        await _report_failure(
+            update,
+            context,
+            "text_extraction_salvage",
+            "LLM sập — chỉ cứu được SĐT, đơn thiếu tên/địa chỉ/hàng",
+            text,
+        )
+        await update.message.reply_text(
+            "⚠️ Hệ thống bóc tách đang quá tải nên em chỉ ghi nhận được số điện thoại. "
+            "Bác kiểm tra lại thông tin trong phiếu bên dưới rồi nhắn bổ sung giúp em nhé!"
+        )
+
     if not extracted.customer_phone:
         await _report_failure(
             update,
@@ -587,6 +603,19 @@ async def _extract_and_process_photo_order(
             "Em không nhận diện được đơn hàng từ tin nhắn này. Bác vui lòng gửi lại tin nhắn có số điện thoại khách nhé!"
         )
         return
+
+    if extracted.salvage_only:
+        await _report_failure(
+            update,
+            context,
+            "photo_extraction_salvage",
+            "LLM sập — ảnh chỉ cứu được SĐT, đơn thiếu tên/địa chỉ/hàng",
+            caption,
+        )
+        await update.message.reply_text(
+            "⚠️ Hệ thống bóc tách đang quá tải nên em chỉ ghi nhận được số điện thoại. "
+            "Bác kiểm tra lại thông tin trong phiếu bên dưới rồi nhắn bổ sung giúp em nhé!"
+        )
 
     await process_extracted_order(
         update,

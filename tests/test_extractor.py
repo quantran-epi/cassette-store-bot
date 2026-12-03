@@ -342,3 +342,74 @@ async def test_llm_extractor_deterministic_fallbacks():
     assert res.customer_phone == "0912345678"
     assert res.cod_amount == 250000
     assert res.total_amount == 250000
+
+
+def _fenced_payload() -> str:
+    return (
+        "```json\n"
+        '{"customer_name": "chị Hoa", "customer_phone": "0987654321",\n'
+        ' "shipping_address": "12 Lý Thường Kiệt, Hà Nội",\n'
+        ' "items_text": "3 băng 100k", "total_amount": 325000, "cod_amount": 225000,\n'
+        ' "deposit_amount": 100000, "payment_method": "COD", "notes": ""}\n'
+        "```"
+    )
+
+
+def _fenced_parse_side_effect_error():
+    """Reproduce the real failure: .parse() raises ValidationError carrying the fenced body."""
+    try:
+        ExtractedOrder.model_validate_json(_fenced_payload())
+    except Exception as exc:  # pragma: no cover - always raises
+        return exc
+    raise AssertionError("expected the fenced payload to be invalid JSON")
+
+
+@pytest.mark.asyncio
+async def test_tier1_fenced_json_is_salvaged_without_a_second_call():
+    """Gateway ignores response_format and answers with a ```json fence. The already-paid
+    payload must be parsed in place — the old code paid for a second (slow) call that timed
+    out, which is what degraded a real order to a phone-only stub."""
+    client = MagicMock()
+    client.beta.chat.completions.parse = AsyncMock(side_effect=_fenced_parse_side_effect_error())
+    client.chat.completions.create = AsyncMock(side_effect=RuntimeError("second call timed out"))
+
+    res = await extract_order_from_text(client, "ocg/deepseek-v4.1-flash", "raw text")
+
+    assert res is not None
+    assert res.customer_name == "chị Hoa"
+    assert res.customer_phone == "0987654321"
+    assert res.cod_amount == 225000
+    assert not res.salvage_only
+    client.chat.completions.create.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_salvage_stub_is_flagged_for_incident_reporting():
+    """When both tiers die and only the phone survives, the stub must be flagged so the
+    handler files an incident instead of showing a half-empty preview card."""
+    client = MagicMock()
+    client.beta.chat.completions.parse = AsyncMock(side_effect=RuntimeError("Request timed out."))
+    client.chat.completions.create = AsyncMock(side_effect=RuntimeError("Request timed out."))
+
+    res = await extract_order_from_text(client, "m", "chị Hoa 0987654321 3 băng 100k thu 325k")
+
+    assert res is not None
+    assert res.customer_phone == "0987654321"
+    assert res.salvage_only is True
+    assert res.customer_name is None
+    # Flag must never leak into the LLM schema or serialized payload.
+    assert "salvage" not in res.model_dump_json()
+    assert "salvage" not in str(ExtractedOrder.model_json_schema())
+
+
+@pytest.mark.asyncio
+async def test_real_llm_result_is_not_flagged_salvage():
+    client = MagicMock()
+    response = MagicMock()
+    response.choices[0].message.parsed = ExtractedOrder(customer_name="Lan", total_amount=100000)
+    client.beta.chat.completions.parse = AsyncMock(return_value=response)
+
+    res = await extract_order_from_text(client, "m", "Lan 0912345678 100k")
+
+    assert res is not None
+    assert res.salvage_only is False

@@ -1,6 +1,6 @@
 import re
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, PrivateAttr, field_validator
 
 from src.models.order import TapeItem
 
@@ -40,6 +40,16 @@ class ExtractedOrder(BaseModel):
         default=None,
         description="Nội dung cụ thể cần nhắc lịch (VD: 'Gửi hàng cho khách', 'Giao sau 17h')",
     )
+    _salvage_only: bool = PrivateAttr(default=False)
+    """True when the LLM failed and only the phone could be recovered from raw text."""
+
+    @property
+    def salvage_only(self) -> bool:
+        return self._salvage_only
+
+    @salvage_only.setter
+    def salvage_only(self, value: bool) -> None:
+        self._salvage_only = value
 
     @field_validator("customer_phone", mode="before")
     @classmethod

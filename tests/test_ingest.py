@@ -1293,3 +1293,67 @@ def test_mutation_prompt_routes_time_to_reminder_and_has_date_hook():
     assert "2026-10-27 15:30" in prompt
     assert "2026-10-28" in prompt
     assert "Thứ 3" in prompt
+
+
+@pytest.mark.asyncio
+async def test_salvaged_order_reports_incident_and_still_previews(test_db, monkeypatch):
+    """A phone-only stub must land in the incident log; the user still gets a draft."""
+    update = MagicMock(spec=Update)
+    message = MagicMock()
+    message.text = "chị Hoa 0987654321 3 băng 100k thu 325k"
+    message.chat.send_action = AsyncMock()
+    message.reply_text = AsyncMock()
+    update.message = message
+    update.effective_chat.id = 951666623
+
+    stub = ExtractedOrder(customer_phone="0987654321")
+    stub.salvage_only = True
+
+    context = MagicMock(spec=CallbackContext)
+    context.user_data = {}
+    app_context = MagicMock()
+    app_context.db = test_db
+    app_context.settings.nine_router_model_id = "m"
+    app_context.settings.telegram_super_admin_id = None
+    app_context.openai_client = MagicMock()
+    context.application.bot_data = {"app_context": app_context}
+
+    incidents = []
+
+    async def _capture(**kwargs):
+        incidents.append(kwargs)
+
+    monkeypatch.setattr("src.services.incident.report_incident", _capture)
+    monkeypatch.setattr(
+        "src.bot.handlers.ingest.extract_order_from_text",
+        AsyncMock(return_value=stub),
+    )
+
+    await handle_text_order(update, context)
+
+    assert [i["stage"] for i in incidents] == ["text_extraction_salvage"]
+    assert len(context.user_data.get("pending_orders", {})) == 1
+    assert "quá tải" in message.reply_text.await_args_list[0].args[0]
+
+
+@pytest.mark.asyncio
+async def test_expired_callback_query_answer_does_not_abort_confirmation(test_db):
+    """A slow earlier turn makes Telegram reject answer(); confirming must still save."""
+    from telegram.error import BadRequest
+
+    update = MagicMock(spec=Update)
+    query = MagicMock()
+    query.data = "ord:ca:deadbeef"
+    query.answer = AsyncMock(side_effect=BadRequest("Query is too old and response timeout expired"))
+    query.edit_message_text = AsyncMock()
+    update.callback_query = query
+
+    context = MagicMock(spec=CallbackContext)
+    context.user_data = {"pending_orders": {"deadbeef": {"draft_id": "deadbeef"}}, "active_draft_id": "deadbeef"}
+    context.application.bot_data = {}
+
+    await handle_order_callback(update, context)
+
+    query.edit_message_text.assert_awaited_once()
+    assert "HUỶ" in query.edit_message_text.call_args[0][0]
+    assert "deadbeef" not in context.user_data["pending_orders"]
