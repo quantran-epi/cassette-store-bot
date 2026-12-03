@@ -178,17 +178,41 @@ async def _alert_admin(context: ContextTypes.DEFAULT_TYPE, text: str) -> None:
         logging.getLogger(__name__).exception("Failed to alert admin about LLM health")
 
 
+def _is_transient_error(exc: BaseException | None) -> bool:
+    """True for network blips that fix themselves — not a user-blocking failure.
+
+    PTB wraps httpx transport failures in telegram.error.NetworkError (TimedOut is a
+    subclass); RetryAfter is Telegram rate limiting. Filing an incident for these would
+    page the owner on every dropped connection.
+    """
+    from telegram.error import NetworkError, RetryAfter
+
+    if isinstance(exc, (NetworkError, RetryAfter)):
+        return True
+    try:
+        import httpx
+    except ImportError:  # pragma: no cover - httpx ships with the bot deps
+        return False
+    return isinstance(exc, httpx.TransportError)
+
+
 async def error_handler(update: object, context: ContextTypes.DEFAULT_TYPE) -> None:
     """Last-resort handler: an uncaught exception must leave a trace on disk.
 
     Without it PTB only writes 'No error handlers are registered' to stdout, so a
-    failing update is invisible to the incident monitor.
+    failing update is invisible to the incident monitor. Network blips are the one
+    exception: they are transient and carry no user-facing failure, so they only get
+    a warning — otherwise every dropped connection would page the owner.
     """
     from src.services.incident import USER_RETRY_ACTION, report_incident
 
     exc = context.error
     logger = logging.getLogger(__name__)
     logger.error("Unhandled exception in update handler", exc_info=exc)
+
+    if _is_transient_error(exc):
+        logger.warning("Transient network error, not filing an incident: %s", exc)
+        return
 
     settings = context.bot_data.get("settings")
     chat_id = None

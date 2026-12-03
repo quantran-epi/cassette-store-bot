@@ -60,3 +60,65 @@ async def test_unhandled_exception_tells_the_user_in_plain_words(monkeypatch):
     await error_handler(update, context)
 
     update.message.reply_text.assert_awaited_once_with(USER_RETRY_ACTION)
+
+
+@pytest.mark.parametrize(
+    "exc",
+    [
+        __import__("telegram").error.NetworkError("httpx.ReadError: "),
+        __import__("telegram").error.TimedOut(),
+        __import__("telegram").error.RetryAfter(3),
+        __import__("httpx").ReadError("connection reset"),
+        __import__("httpx").ConnectError("refused"),
+    ],
+)
+@pytest.mark.asyncio
+async def test_transient_network_errors_do_not_page_the_owner(monkeypatch, exc):
+    """A dropped connection is not a user-blocking failure: warn only, no incident."""
+    incidents = []
+
+    async def _capture(**kwargs):
+        incidents.append(kwargs)
+
+    monkeypatch.setattr("src.services.incident.report_incident", _capture)
+
+    update = MagicMock(spec=Update)
+    update.message.reply_text = AsyncMock()
+    update.callback_query = None
+
+    context = MagicMock()
+    context.error = exc
+    context.bot = MagicMock()
+    context.bot_data = {"settings": MagicMock(telegram_super_admin_id=1)}
+
+    await error_handler(update, context)
+
+    assert incidents == []
+    update.message.reply_text.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_logic_errors_still_file_an_incident(monkeypatch):
+    incidents = []
+
+    async def _capture(**kwargs):
+        incidents.append(kwargs)
+
+    monkeypatch.setattr("src.services.incident.report_incident", _capture)
+
+    update = MagicMock(spec=Update)
+    update.effective_chat.id = 1
+    update.effective_user.id = 2
+    update.message.text = "x"
+    update.message.reply_text = AsyncMock()
+    update.callback_query = None
+
+    context = MagicMock()
+    context.error = ValueError("bad draft")
+    context.bot = MagicMock()
+    context.bot_data = {"settings": MagicMock(telegram_super_admin_id=1)}
+
+    await error_handler(update, context)
+
+    assert len(incidents) == 1
+    assert incidents[0]["stage"] == "unhandled_update"
