@@ -34,6 +34,42 @@ def _redact(text: str) -> str:
     return re.sub(r"bot\d+:[A-Za-z0-9_-]+", "<bot-token>", text)
 
 
+def _write_entry(entry: dict) -> None:
+    # Callers may pass ts=None (aggregated storms); fill it here so every line on disk
+    # can be sorted and windowed.
+    if not entry.get("ts"):
+        entry["ts"] = datetime.now(VN_TZ).isoformat(timespec="seconds")
+    try:
+        INCIDENT_LOG.parent.mkdir(parents=True, exist_ok=True)
+        with INCIDENT_LOG.open("a", encoding="utf-8") as f:
+            f.write(json.dumps(entry, ensure_ascii=False) + "\n")
+    except Exception:
+        logger.exception("Failed to write incident log")
+
+
+def append_incident_entry(entry: dict) -> None:
+    """Append an already-built entry (used by the error-storm tracker)."""
+    _write_entry(entry)
+
+
+def bump_open_incident(stage: str, repeats: int) -> None:
+    """Keep the open `stage` incident's counter current without adding another line."""
+    try:
+        lines = INCIDENT_LOG.read_text(encoding="utf-8").splitlines()
+    except FileNotFoundError:
+        return
+    for idx in range(len(lines) - 1, -1, -1):
+        try:
+            entry = json.loads(lines[idx])
+        except json.JSONDecodeError:
+            continue
+        if entry.get("stage") == stage and not entry.get("resolved"):
+            entry["repeats"] = repeats
+            lines[idx] = json.dumps(entry, ensure_ascii=False)
+            INCIDENT_LOG.write_text("\n".join(lines) + "\n", encoding="utf-8")
+            return
+
+
 async def report_incident(
     bot,
     chat_id: int | None,
@@ -61,12 +97,7 @@ async def report_incident(
         "traceback": _redact("".join(traceback.format_exception(exc))) if exc else None,
         "resolved": False,
     }
-    try:
-        INCIDENT_LOG.parent.mkdir(parents=True, exist_ok=True)
-        with INCIDENT_LOG.open("a", encoding="utf-8") as f:
-            f.write(json.dumps(entry, ensure_ascii=False) + "\n")
-    except Exception:
-        logger.exception("Failed to write incident log")
+    _write_entry(entry)
 
     logger.error("INCIDENT: stage=%s chat=%s title=%s", stage, chat_id, title)
 

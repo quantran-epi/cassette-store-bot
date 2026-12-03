@@ -2,37 +2,61 @@
 
 from unittest.mock import AsyncMock, MagicMock
 
+import httpx
 import pytest
 from telegram import Update
+from telegram.error import NetworkError, RetryAfter, TimedOut
 
 from src.bot.app import error_handler
+from src.services import error_storm
+
+
+@pytest.fixture(autouse=True)
+def fresh_storms(monkeypatch, tmp_path):
+    """Isolate storm state and the incident file so tests never touch the real log."""
+    from src.services import incident as incident_mod
+
+    monkeypatch.setattr(incident_mod, "INCIDENT_LOG", tmp_path / "incidents.jsonl")
+    monkeypatch.setattr(
+        error_storm, "LOGIC_STORM", error_storm.ErrorStorm("unhandled_update", open_on_first=True)
+    )
+    monkeypatch.setattr(error_storm, "TRANSIENT_STORM", error_storm.ErrorStorm("network_degraded"))
+
+
+def _context(exc, admin_id=1):
+    context = MagicMock()
+    context.error = exc
+    context.bot = MagicMock()
+    context.bot_data = {"settings": MagicMock(telegram_super_admin_id=admin_id)}
+    return context
+
+
+def _message_update(**attrs):
+    update = MagicMock(spec=Update)
+    update.effective_chat.id = attrs.get("chat_id", 1)
+    update.effective_user.id = attrs.get("user_id", 2)
+    update.message.text = attrs.get("text", "x")
+    update.message.reply_text = AsyncMock()
+    update.callback_query = None
+    return update
 
 
 @pytest.mark.asyncio
 async def test_unhandled_exception_is_written_to_incident_log(monkeypatch):
-    incidents = []
+    filed = []
+    monkeypatch.setattr(
+        "src.services.incident.append_incident_entry", lambda entry: filed.append(entry)
+    )
 
-    async def _capture(**kwargs):
-        incidents.append(kwargs)
+    await error_handler(
+        _message_update(chat_id=951666623, text="khách A Vang 0913260179"),
+        _context(RuntimeError("boom")),
+    )
 
-    monkeypatch.setattr("src.services.incident.report_incident", _capture)
-
-    update = MagicMock(spec=Update)
-    update.effective_chat.id = 951666623
-    update.message.text = "chị Hoa 0987654321"
-    update.callback_query = None
-
-    context = MagicMock()
-    context.error = RuntimeError("boom")
-    context.bot = MagicMock()
-    context.bot_data = {"settings": MagicMock(telegram_super_admin_id=5585571794)}
-
-    await error_handler(update, context)
-
-    assert len(incidents) == 1
-    assert incidents[0]["stage"] == "unhandled_update"
-    assert incidents[0]["chat_id"] == 951666623
-    assert "boom" in incidents[0]["title"]
+    assert len(filed) == 1
+    assert filed[0]["stage"] == "unhandled_update"
+    assert filed[0]["chat_id"] == 951666623
+    assert "boom" in filed[0]["title"]
 
 
 @pytest.mark.asyncio
@@ -40,24 +64,10 @@ async def test_unhandled_exception_tells_the_user_in_plain_words(monkeypatch):
     """Owner rule: never leave the user staring at nothing after a failed action."""
     from src.services.incident import USER_RETRY_ACTION
 
-    async def _capture(**kwargs):
-        return None
+    monkeypatch.setattr("src.services.incident.append_incident_entry", lambda entry: None)
 
-    monkeypatch.setattr("src.services.incident.report_incident", _capture)
-
-    update = MagicMock(spec=Update)
-    update.effective_chat.id = 951666623
-    update.effective_user.id = 8798829578
-    update.message.text = "khách A Vang 0913260179"
-    update.message.reply_text = AsyncMock()
-    update.callback_query = None
-
-    context = MagicMock()
-    context.error = RuntimeError("boom")
-    context.bot = MagicMock()
-    context.bot_data = {"settings": MagicMock(telegram_super_admin_id=1)}
-
-    await error_handler(update, context)
+    update = _message_update()
+    await error_handler(update, _context(RuntimeError("boom")))
 
     update.message.reply_text.assert_awaited_once_with(USER_RETRY_ACTION)
 
@@ -65,60 +75,88 @@ async def test_unhandled_exception_tells_the_user_in_plain_words(monkeypatch):
 @pytest.mark.parametrize(
     "exc",
     [
-        __import__("telegram").error.NetworkError("httpx.ReadError: "),
-        __import__("telegram").error.TimedOut(),
-        __import__("telegram").error.RetryAfter(3),
-        __import__("httpx").ReadError("connection reset"),
-        __import__("httpx").ConnectError("refused"),
+        NetworkError("httpx.ReadError: "),
+        TimedOut(),
+        RetryAfter(3),
+        httpx.ReadError("connection reset"),
+        httpx.ConnectError("refused"),
     ],
 )
 @pytest.mark.asyncio
-async def test_transient_network_errors_do_not_page_the_owner(monkeypatch, exc):
-    """A dropped connection is not a user-blocking failure: warn only, no incident."""
-    incidents = []
+async def test_a_single_transient_error_is_only_a_warning(monkeypatch, exc):
+    """A lone dropped connection is not an outage: no incident, no user message."""
+    filed = []
+    monkeypatch.setattr(
+        "src.services.incident.append_incident_entry", lambda entry: filed.append(entry)
+    )
 
-    async def _capture(**kwargs):
-        incidents.append(kwargs)
+    update = _message_update()
+    await error_handler(update, _context(exc))
 
-    monkeypatch.setattr("src.services.incident.report_incident", _capture)
-
-    update = MagicMock(spec=Update)
-    update.message.reply_text = AsyncMock()
-    update.callback_query = None
-
-    context = MagicMock()
-    context.error = exc
-    context.bot = MagicMock()
-    context.bot_data = {"settings": MagicMock(telegram_super_admin_id=1)}
-
-    await error_handler(update, context)
-
-    assert incidents == []
+    assert filed == []
     update.message.reply_text.assert_not_awaited()
 
 
 @pytest.mark.asyncio
+async def test_transient_storm_files_exactly_one_incident(monkeypatch):
+    """≥5 transients in the window => one incident; the rest only bump the counter."""
+    filed = []
+    bumps = []
+    monkeypatch.setattr(
+        "src.services.incident.append_incident_entry", lambda entry: filed.append(entry)
+    )
+    monkeypatch.setattr(
+        "src.services.incident.bump_open_incident", lambda stage, n: bumps.append(n)
+    )
+
+    update = _message_update()
+    for _ in range(10):
+        await error_handler(update, _context(NetworkError("read error")))
+
+    assert [e["stage"] for e in filed] == ["network_degraded"]
+    assert bumps and bumps[-1] == 10
+
+
+@pytest.mark.asyncio
 async def test_logic_errors_still_file_an_incident(monkeypatch):
-    incidents = []
+    filed = []
+    monkeypatch.setattr(
+        "src.services.incident.append_incident_entry", lambda entry: filed.append(entry)
+    )
 
-    async def _capture(**kwargs):
-        incidents.append(kwargs)
+    await error_handler(_message_update(), _context(ValueError("bad draft")))
 
-    monkeypatch.setattr("src.services.incident.report_incident", _capture)
+    assert len(filed) == 1
+    assert filed[0]["stage"] == "unhandled_update"
 
-    update = MagicMock(spec=Update)
-    update.effective_chat.id = 1
-    update.effective_user.id = 2
-    update.message.text = "x"
-    update.message.reply_text = AsyncMock()
-    update.callback_query = None
 
-    context = MagicMock()
-    context.error = ValueError("bad draft")
-    context.bot = MagicMock()
-    context.bot_data = {"settings": MagicMock(telegram_super_admin_id=1)}
+@pytest.mark.asyncio
+async def test_repeated_logic_errors_do_not_add_lines(monkeypatch):
+    filed = []
+    bumps = []
+    monkeypatch.setattr(
+        "src.services.incident.append_incident_entry", lambda entry: filed.append(entry)
+    )
+    monkeypatch.setattr(
+        "src.services.incident.bump_open_incident", lambda stage, n: bumps.append(n)
+    )
 
-    await error_handler(update, context)
+    update = _message_update()
+    for _ in range(5):
+        await error_handler(update, _context(ValueError("bad draft")))
 
-    assert len(incidents) == 1
-    assert incidents[0]["stage"] == "unhandled_update"
+    assert len(filed) == 1
+    assert bumps and bumps[-1] == 5
+
+
+def test_every_written_entry_gets_a_timestamp(tmp_path, monkeypatch):
+    """A production incident without `ts` cannot be sorted or windowed."""
+    from src.services import incident as incident_mod
+
+    path = tmp_path / "incidents.jsonl"
+    monkeypatch.setattr(incident_mod, "INCIDENT_LOG", path)
+
+    incident_mod.append_incident_entry({"stage": "network_degraded", "ts": None, "repeats": 5})
+
+    entry = __import__("json").loads(path.read_text(encoding="utf-8").splitlines()[0])
+    assert entry["ts"]

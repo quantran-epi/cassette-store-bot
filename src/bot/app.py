@@ -1,4 +1,5 @@
 import asyncio
+import html
 import logging
 import time
 import zoneinfo
@@ -105,6 +106,33 @@ async def post_shutdown_cleanup(app: Application) -> None:
 HEARTBEAT_PATH = "/tmp/bot_heartbeat"
 JOB_HEARTBEAT_NAME = "bot_liveness_heartbeat"
 JOB_LLM_HEALTH_NAME = "llm_model_healthcheck"
+JOB_STORM_WATCH_NAME = "error_storm_watch"
+
+
+async def error_storm_watch_callback(context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Close open storms once the failures stop, so recovery is recorded too."""
+    from src.services.error_storm import LOGIC_STORM, TRANSIENT_STORM
+    from src.services.incident import append_incident_entry
+
+    for storm in (TRANSIENT_STORM, LOGIC_STORM):
+        entry = storm.poll()
+        if entry:
+            append_incident_entry(entry)
+
+
+def schedule_error_storm_watch(app: Application) -> None:
+    """Check every 30s whether an open storm has gone quiet."""
+    jq = getattr(app, "job_queue", None)
+    if not jq:
+        return
+    for job in jq.get_jobs_by_name(JOB_STORM_WATCH_NAME):
+        job.schedule_removal()
+    jq.run_repeating(
+        error_storm_watch_callback,
+        interval=30,
+        first=10,
+        name=JOB_STORM_WATCH_NAME,
+    )
 
 
 async def llm_health_job_callback(context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -197,24 +225,37 @@ def _is_transient_error(exc: BaseException | None) -> bool:
 
 
 async def error_handler(update: object, context: ContextTypes.DEFAULT_TYPE) -> None:
-    """Last-resort handler: an uncaught exception must leave a trace on disk.
+    """Last-resort handler: fold repeated failures into one incident.
 
-    Without it PTB only writes 'No error handlers are registered' to stdout, so a
-    failing update is invisible to the incident monitor. Network blips are the one
-    exception: they are transient and carry no user-facing failure, so they only get
-    a warning — otherwise every dropped connection would page the owner.
+    A network blip is noise, but a lasting outage must be visible. Transients only
+    open an incident once they cross the storm threshold (see src/services/error_storm.py);
+    logic errors open one immediately and bump its `repeats` counter instead of appending
+    another line.
     """
-    from src.services.incident import USER_RETRY_ACTION, report_incident
+    from src.services.error_storm import LOGIC_STORM, TRANSIENT_STORM
+    from src.services.incident import (
+        USER_RETRY_ACTION,
+        append_incident_entry,
+        bump_open_incident,
+    )
 
     exc = context.error
     logger = logging.getLogger(__name__)
     logger.error("Unhandled exception in update handler", exc_info=exc)
 
+    settings = context.bot_data.get("settings")
+    admin_id = getattr(settings, "telegram_super_admin_id", None)
+    kind = f"{type(exc).__name__}: {str(exc)[:120]}"
+
     if _is_transient_error(exc):
         logger.warning("Transient network error, not filing an incident: %s", exc)
+        entry = TRANSIENT_STORM.note(kind)
+        if entry:
+            append_incident_entry(entry)
+        elif TRANSIENT_STORM.open:
+            bump_open_incident(TRANSIENT_STORM.stage, TRANSIENT_STORM.count)
         return
 
-    settings = context.bot_data.get("settings")
     chat_id = None
     user_chat_id = None
     raw_text = ""
@@ -230,16 +271,27 @@ async def error_handler(update: object, context: ContextTypes.DEFAULT_TYPE) -> N
         elif update.callback_query and update.callback_query.data:
             raw_text = update.callback_query.data
 
-    await report_incident(
-        bot=context.bot,
-        chat_id=chat_id,
-        stage="unhandled_update",
-        title=f"{type(exc).__name__}: {str(exc)[:200]}",
-        raw_text=raw_text,
-        exc=exc if isinstance(exc, BaseException) else None,
-        admin_chat_id=getattr(settings, "telegram_super_admin_id", None),
-        user_chat_id=user_chat_id,
-    )
+    entry = LOGIC_STORM.note(kind)
+    if entry:
+        entry.update(chat_id=chat_id, user_chat_id=user_chat_id, raw_text=raw_text)
+        append_incident_entry(entry)
+    elif LOGIC_STORM.open:
+        bump_open_incident(LOGIC_STORM.stage, LOGIC_STORM.count)
+
+    # Only the first failure of a storm pages the owner in full.
+    if entry and admin_id and context.bot:
+        try:
+            await context.bot.send_message(
+                chat_id=admin_id,
+                text=(
+                    "🚨 <b>LỖI LẶP LẠI TRONG BOT</b>\n"
+                    f"<b>Loại:</b> <code>{html.escape(kind)}</code>\n"
+                    f"<i>Em đang trace. Các lần lỗi tiếp theo được gộp vào dòng này.</i>"
+                ),
+                parse_mode="HTML",
+            )
+        except Exception:
+            logger.debug("Could not alert admin about the error storm")
 
     # The user's action died silently. Say so in plain words so they can try again.
     if isinstance(update, Update) and (update.message or update.callback_query):
@@ -581,6 +633,7 @@ async def _do_sync(app: Application, db: aiosqlite.Connection, settings: Setting
     schedule_inactivity_checker(app)
     schedule_heartbeat_job(app)
     schedule_llm_health_job(app)
+    schedule_error_storm_watch(app)
 
 
 async def startup_sync(app: Application) -> None:
