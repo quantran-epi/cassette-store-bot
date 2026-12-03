@@ -17,6 +17,7 @@ from src.db.orders import get_customer_order_stats
 from src.models.extractor import ExtractedOrder
 from src.models.mutation import IntentType
 from src.services.extractor import extract_order_from_text
+from src.services.incident import USER_ORDER_NOT_FIXED, USER_RETRY_ORDER
 from src.services.tape_parser import build_tape_columns
 
 logger = logging.getLogger(__name__)
@@ -42,6 +43,7 @@ async def _report_failure(
         settings, "fallback_super_admin_id", None
     )
     chat_id = update.effective_chat.id if update.effective_chat else None
+    user = update.effective_user
     await report_incident(
         bot=context.bot,
         chat_id=chat_id,
@@ -50,6 +52,8 @@ async def _report_failure(
         raw_text=raw_text,
         exc=exc,
         admin_chat_id=admin_id,
+        # Orders are typed by staff on the customer's behalf: this is who to tell.
+        user_chat_id=user.id if user and isinstance(user.id, int) else None,
     )
 
 
@@ -181,9 +185,7 @@ async def process_extracted_order(
             "Thiếu SĐT khách — không tạo được đơn",
             raw_text,
         )
-        await update.message.reply_text(
-            "Em không nhận diện được đơn hàng từ tin nhắn này. Bác vui lòng gửi lại tin nhắn có số điện thoại khách nhé!"
-        )
+        await update.message.reply_text(USER_RETRY_ORDER)
         return
 
     app_context = context.application.bot_data.get("app_context")
@@ -480,9 +482,7 @@ async def handle_text_order(update: Update, context: ContextTypes.DEFAULT_TYPE) 
 
     if not openai_client or not settings:
         logger.error("OpenAI client or settings missing from application data")
-        await update.message.reply_text(
-            "⚠️ Hệ thống bóc tách đang bận hoặc gián đoạn kết nối. Bác vui lòng thử gửi lại tin nhắn sau giây lát nhé!"
-        )
+        await update.message.reply_text(USER_ORDER_NOT_FIXED)
         return
 
     try:
@@ -500,9 +500,7 @@ async def handle_text_order(update: Update, context: ContextTypes.DEFAULT_TYPE) 
         await _report_failure(
             update, context, "text_extraction", "Gateway/LLM lỗi khi bóc đơn", text, exc
         )
-        await update.message.reply_text(
-            "⚠️ Hệ thống bóc tách đang bận hoặc gián đoạn kết nối. Bác vui lòng thử gửi lại tin nhắn sau giây lát nhé!"
-        )
+        await update.message.reply_text(USER_ORDER_NOT_FIXED)
         return
 
     if not extracted:
@@ -513,9 +511,7 @@ async def handle_text_order(update: Update, context: ContextTypes.DEFAULT_TYPE) 
             "Không bóc được đơn (LLM trả rỗng)",
             text,
         )
-        await update.message.reply_text(
-            "Em không nhận diện được đơn hàng từ tin nhắn này. Bác vui lòng gửi lại tin nhắn có số điện thoại khách nhé!"
-        )
+        await update.message.reply_text(USER_RETRY_ORDER)
         return
 
     # LLM died and only the phone was recovered: do not show a half-empty preview card
@@ -529,10 +525,7 @@ async def handle_text_order(update: Update, context: ContextTypes.DEFAULT_TYPE) 
             "LLM sập — chỉ cứu được SĐT, đơn thiếu tên/địa chỉ/hàng",
             text,
         )
-        await update.message.reply_text(
-            "⚠️ Hệ thống bóc tách đang quá tải nên em chỉ ghi nhận được số điện thoại. "
-            "Bác kiểm tra lại thông tin trong phiếu bên dưới rồi nhắn bổ sung giúp em nhé!"
-        )
+        await update.message.reply_text(USER_ORDER_NOT_FIXED)
 
     if not extracted.customer_phone:
         await _report_failure(
@@ -563,9 +556,7 @@ async def _extract_and_process_photo_order(
 
     if not openai_client or not settings:
         logger.error("OpenAI client or settings missing from application data")
-        await update.message.reply_text(
-            "⚠️ Hệ thống bóc tách đang bận hoặc gián đoạn kết nối. Bác vui lòng thử gửi lại tin nhắn sau giây lát nhé!"
-        )
+        await update.message.reply_text(USER_ORDER_NOT_FIXED)
         return
 
     active_model = (
@@ -586,9 +577,7 @@ async def _extract_and_process_photo_order(
         await _report_failure(
             update, context, "photo_extraction", "Gateway/LLM lỗi khi bóc đơn ảnh", caption, exc
         )
-        await update.message.reply_text(
-            "⚠️ Hệ thống bóc tách đang bận hoặc gián đoạn kết nối. Bác vui lòng thử gửi lại tin nhắn sau giây lát nhé!"
-        )
+        await update.message.reply_text(USER_ORDER_NOT_FIXED)
         return
 
     if not extracted:
@@ -599,9 +588,7 @@ async def _extract_and_process_photo_order(
             "Không bóc được đơn ảnh (LLM trả rỗng)",
             caption,
         )
-        await update.message.reply_text(
-            "Em không nhận diện được đơn hàng từ tin nhắn này. Bác vui lòng gửi lại tin nhắn có số điện thoại khách nhé!"
-        )
+        await update.message.reply_text(USER_RETRY_ORDER)
         return
 
     if extracted.salvage_only:
@@ -612,10 +599,7 @@ async def _extract_and_process_photo_order(
             "LLM sập — ảnh chỉ cứu được SĐT, đơn thiếu tên/địa chỉ/hàng",
             caption,
         )
-        await update.message.reply_text(
-            "⚠️ Hệ thống bóc tách đang quá tải nên em chỉ ghi nhận được số điện thoại. "
-            "Bác kiểm tra lại thông tin trong phiếu bên dưới rồi nhắn bổ sung giúp em nhé!"
-        )
+        await update.message.reply_text(USER_ORDER_NOT_FIXED)
 
     await process_extracted_order(
         update,

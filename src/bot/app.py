@@ -184,7 +184,7 @@ async def error_handler(update: object, context: ContextTypes.DEFAULT_TYPE) -> N
     Without it PTB only writes 'No error handlers are registered' to stdout, so a
     failing update is invisible to the incident monitor.
     """
-    from src.services.incident import report_incident
+    from src.services.incident import USER_RETRY_ACTION, report_incident
 
     exc = context.error
     logger = logging.getLogger(__name__)
@@ -192,10 +192,15 @@ async def error_handler(update: object, context: ContextTypes.DEFAULT_TYPE) -> N
 
     settings = context.bot_data.get("settings")
     chat_id = None
+    user_chat_id = None
     raw_text = ""
     if isinstance(update, Update):
         effective_chat = update.effective_chat
         chat_id = effective_chat.id if effective_chat else None
+        effective_user = update.effective_user
+        user_chat_id = (
+            effective_user.id if effective_user and isinstance(effective_user.id, int) else None
+        )
         if update.message and update.message.text:
             raw_text = update.message.text
         elif update.callback_query and update.callback_query.data:
@@ -209,7 +214,18 @@ async def error_handler(update: object, context: ContextTypes.DEFAULT_TYPE) -> N
         raw_text=raw_text,
         exc=exc if isinstance(exc, BaseException) else None,
         admin_chat_id=getattr(settings, "telegram_super_admin_id", None),
+        user_chat_id=user_chat_id,
     )
+
+    # The user's action died silently. Say so in plain words so they can try again.
+    if isinstance(update, Update) and (update.message or update.callback_query):
+        try:
+            if update.message:
+                await update.message.reply_text(USER_RETRY_ACTION)
+            else:
+                await update.callback_query.answer(USER_RETRY_ACTION, show_alert=True)
+        except Exception:
+            logging.getLogger(__name__).debug("Could not tell the user about the failure")
 
 
 def schedule_llm_health_job(app: Application) -> None:

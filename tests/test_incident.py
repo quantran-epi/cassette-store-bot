@@ -1,0 +1,76 @@
+"""Incident log contract: who typed the order, and notify-once bookkeeping."""
+
+import json
+
+import pytest
+
+from src.services import incident
+
+
+@pytest.fixture
+def log_path(tmp_path, monkeypatch):
+    path = tmp_path / "incidents.jsonl"
+    monkeypatch.setattr(incident, "INCIDENT_LOG", path)
+    return path
+
+
+@pytest.mark.asyncio
+async def test_report_incident_records_the_person_who_typed_the_order(log_path):
+    await incident.report_incident(
+        bot=None,
+        chat_id=951666623,
+        stage="text_extraction",
+        title="boom",
+        raw_text="khách A Vang 0913260179",
+        user_chat_id=8798829578,
+    )
+
+    entry = json.loads(log_path.read_text(encoding="utf-8").splitlines()[0])
+    assert entry["chat_id"] == 951666623
+    assert entry["user_chat_id"] == 8798829578
+    assert entry["resolved"] is False
+    assert "0913260179" not in entry["raw_text"]  # redacted
+
+
+def test_incident_chat_id_prefers_the_person_who_typed_it(log_path):
+    """Staff enter orders for customers, so user_chat_id is who to tell to re-enter."""
+    log_path.write_text(
+        json.dumps({"stage": "text_extraction", "chat_id": 1, "user_chat_id": 2, "resolved": False})
+        + "\n",
+        encoding="utf-8",
+    )
+    assert incident.incident_chat_id() == 2
+
+
+def test_incident_chat_id_falls_back_to_source_chat(log_path):
+    log_path.write_text(
+        json.dumps({"stage": "text_extraction", "chat_id": 1, "user_chat_id": None, "resolved": False})
+        + "\n",
+        encoding="utf-8",
+    )
+    assert incident.incident_chat_id() == 1
+
+
+def test_mark_notified_stops_the_same_incident_being_reported_twice(log_path):
+    log_path.write_text(
+        json.dumps({"stage": "text_extraction", "chat_id": 1, "resolved": False}) + "\n",
+        encoding="utf-8",
+    )
+    incident.mark_notified()
+
+    entry = json.loads(log_path.read_text(encoding="utf-8").splitlines()[0])
+    assert entry["notified"] is True
+    assert incident.incident_chat_id() is None
+
+
+def test_user_facing_copy_has_no_technical_jargon():
+    """The reader is elderly and non-technical: plain Vietnamese only."""
+    forbidden = ("LLM", "model", "timeout", "API", "lỗi 4", "traceback", "commit", "exception")
+    for text in (
+        incident.USER_RETRY_ORDER,
+        incident.USER_RETRY_ACTION,
+        incident.USER_ORDER_NOT_FIXED,
+    ):
+        assert "nhắn lại" in text or "bấm lại" in text
+        for word in forbidden:
+            assert word.lower() not in text.lower()

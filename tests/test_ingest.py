@@ -645,7 +645,7 @@ async def test_llm_gateway_error_fallback(test_db):
 
     message.reply_text.assert_awaited_once()
     reply_msg = message.reply_text.call_args[0][0]
-    assert "gián đoạn kết nối" in reply_msg
+    assert "chưa vào được máy" in reply_msg
     assert len(context.user_data.get("pending_orders", {})) == 0
 
 
@@ -1333,7 +1333,7 @@ async def test_salvaged_order_reports_incident_and_still_previews(test_db, monke
 
     assert [i["stage"] for i in incidents] == ["text_extraction_salvage"]
     assert len(context.user_data.get("pending_orders", {})) == 1
-    assert "quá tải" in message.reply_text.await_args_list[0].args[0]
+    assert "chưa vào được máy" in message.reply_text.await_args_list[0].args[0]
 
 
 @pytest.mark.asyncio
@@ -1357,3 +1357,110 @@ async def test_expired_callback_query_answer_does_not_abort_confirmation(test_db
     query.edit_message_text.assert_awaited_once()
     assert "HUỶ" in query.edit_message_text.call_args[0][0]
     assert "deadbeef" not in context.user_data["pending_orders"]
+
+
+@pytest.mark.asyncio
+async def test_every_extraction_failure_tells_the_user_to_try_again(test_db, monkeypatch):
+    """Owner rule: a failed order must be reported AND the user told, in plain words."""
+    from src.services.incident import USER_RETRY_ORDER
+
+    cases = {
+        "gateway_down": AsyncMock(side_effect=Exception("boom")),
+        "empty": AsyncMock(return_value=None),
+    }
+
+    for name, extractor in cases.items():
+        update = MagicMock(spec=Update)
+        message = MagicMock()
+        message.text = "khách A Vang 0913260179 3 băng"
+        message.chat.send_action = AsyncMock()
+        message.reply_text = AsyncMock()
+        update.message = message
+        update.effective_user.id = 8798829578
+
+        context = MagicMock(spec=CallbackContext)
+        context.user_data = {}
+        app_context = MagicMock()
+        app_context.db = test_db
+        app_context.settings.nine_router_model_id = "m"
+        app_context.settings.telegram_super_admin_id = None
+        app_context.openai_client = MagicMock()
+        context.application.bot_data = {"app_context": app_context}
+
+        incidents = []
+
+        async def _capture(**kwargs):
+            incidents.append(kwargs)
+
+        monkeypatch.setattr("src.services.incident.report_incident", _capture)
+        monkeypatch.setattr("src.bot.handlers.ingest.extract_order_from_text", extractor)
+
+        await handle_text_order(update, context)
+
+        assert len(incidents) == 1, name
+        assert incidents[0]["user_chat_id"] == 8798829578, name
+        replied = message.reply_text.await_args.args[0]
+        assert replied in (USER_RETRY_ORDER,) or "nhắn lại" in replied, name
+
+
+@pytest.mark.asyncio
+async def test_mutation_failure_reports_incident_and_tells_user(test_db, monkeypatch):
+    """Same owner rule for order edits: log it, then ask the user to retry."""
+    from src.bot.handlers.mutation import handle_mutation_flow
+    from src.db.customers import create_customer
+    from src.db.orders import create_order
+    from src.models.customer import Customer
+    from src.models.order import Order, OrderStatus
+    from src.services.incident import USER_RETRY_MUTATION
+
+    cid = await create_customer(
+        test_db, Customer(name="A Vang", phones=["0913260179"], addresses=["Bắc Ninh"])
+    )
+    oid = await create_order(
+        test_db,
+        Order(
+            customer_id=cid,
+            customer_name="A Vang",
+            customer_phone="0913260179",
+            shipping_address="Bắc Ninh",
+            items_text="3 băng",
+            total_amount=325000,
+            cod_amount=225000,
+            status=OrderStatus.CHO_LAM,
+        ),
+    )
+
+    update = MagicMock(spec=Update)
+    message = MagicMock()
+    message.text = f"sửa đơn {oid} thành COD 250k"
+    message.chat.send_action = AsyncMock()
+    message.reply_text = AsyncMock()
+    message.reply_to_message = None
+    update.message = message
+    update.effective_user.id = 8798829578
+    update.effective_chat.id = 8798829578
+
+    context = MagicMock(spec=CallbackContext)
+    context.user_data = {}
+    app_context = MagicMock()
+    app_context.db = test_db
+    app_context.settings.nine_router_model_id = "m"
+    app_context.settings.telegram_super_admin_id = None
+    app_context.openai_client = MagicMock()
+    context.application.bot_data = {"app_context": app_context}
+
+    incidents = []
+
+    async def _capture(**kwargs):
+        incidents.append(kwargs)
+
+    monkeypatch.setattr("src.services.incident.report_incident", _capture)
+    monkeypatch.setattr(
+        "src.bot.handlers.mutation.extract_mutation_delta", AsyncMock(return_value=None)
+    )
+
+    await handle_mutation_flow(update, context, message.text)
+
+    assert [i["stage"] for i in incidents] == ["mutation_extraction_empty"]
+    assert incidents[0]["user_chat_id"] == 8798829578
+    assert message.reply_text.await_args.args[0] == USER_RETRY_MUTATION

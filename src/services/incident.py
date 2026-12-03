@@ -9,6 +9,23 @@ logger = logging.getLogger(__name__)
 VN_TZ = ZoneInfo("Asia/Ho_Chi_Minh")
 INCIDENT_LOG = Path(__file__).resolve().parents[2] / "logs" / "incidents.jsonl"
 
+# Shown to the user when something failed. Elderly, non-technical readers: no jargon,
+# no error codes, no model names. Always ends with an invitation to try again.
+USER_RETRY_ORDER = (
+    "Bác ơi, tin nhắn đặt hàng vừa rồi chưa vào được máy. "
+    "Bác nhắn lại giúp em một lần nữa nhé, nhớ ghi kèm số điện thoại của khách ạ!"
+)
+USER_RETRY_ACTION = (
+    "Bác ơi, thao tác vừa rồi chưa xong. Bác bấm lại giúp em một lần nữa nhé!"
+)
+USER_ORDER_NOT_FIXED = (
+    "Tin nhắn đặt hàng của bác chưa vào được máy. Lần này bác nhắn lại giúp em nhé!"
+)
+USER_RETRY_MUTATION = (
+    "Bác ơi, câu sửa đơn vừa rồi chưa xử lý được. "
+    "Bác nhắn lại giúp em một lần nữa nhé, em sẽ sửa đơn ngay ạ!"
+)
+
 
 def _redact(text: str) -> str:
     import re
@@ -25,13 +42,20 @@ async def report_incident(
     raw_text: str = "",
     exc: BaseException | None = None,
     admin_chat_id: int | None = None,
+    user_chat_id: int | None = None,
 ) -> None:
-    """Record a user-blocking failure and alert the Super Admin so it can be traced."""
+    """Record a user-blocking failure and alert the Super Admin so it can be traced.
+
+    ``chat_id`` is where the order came from; ``user_chat_id`` is the human who typed it
+    (a staff member when orders are entered on the customer's behalf). Either one is
+    enough to tell someone to re-enter the order after the fix.
+    """
     entry = {
         "ts": datetime.now(VN_TZ).isoformat(timespec="seconds"),
         "stage": stage,
         "title": title,
         "chat_id": chat_id,
+        "user_chat_id": user_chat_id,
         "raw_text": _redact(raw_text),
         "error": _redact(str(exc)) if exc else None,
         "traceback": _redact("".join(traceback.format_exception(exc))) if exc else None,
@@ -79,6 +103,29 @@ def incident_chat_id() -> int | None:
             entry = json.loads(line)
         except json.JSONDecodeError:
             continue
-        if not entry.get("resolved") and entry.get("chat_id"):
-            return entry["chat_id"]
+        if entry.get("resolved") or entry.get("notified"):
+            continue
+        # Prefer the person who typed the order; fall back to the source chat.
+        target = entry.get("user_chat_id") or entry.get("chat_id")
+        if target:
+            return target
     return None
+
+
+def mark_notified() -> None:
+    """Flag the newest unresolved incident as notified so the user is only told once."""
+    try:
+        lines = INCIDENT_LOG.read_text(encoding="utf-8").splitlines()
+    except FileNotFoundError:
+        return
+    for idx in range(len(lines) - 1, -1, -1):
+        try:
+            entry = json.loads(lines[idx])
+        except json.JSONDecodeError:
+            continue
+        if entry.get("resolved") or entry.get("notified"):
+            continue
+        entry["notified"] = True
+        lines[idx] = json.dumps(entry, ensure_ascii=False)
+        INCIDENT_LOG.write_text("\n".join(lines) + "\n", encoding="utf-8")
+        return

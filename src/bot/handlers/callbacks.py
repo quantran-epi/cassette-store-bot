@@ -205,7 +205,20 @@ async def handle_order_callback(update: Update, context: ContextTypes.DEFAULT_TY
         async with db_ctx as active_db:
             if not active_db:
                 logger.error("Database connection could not be established")
-                await query.edit_message_text("⚠️ Lỗi cơ sở dữ liệu. Bác vui lòng thử lại sau!")
+                from src.services.incident import USER_RETRY_ACTION, report_incident
+
+                settings = context.application.bot_data.get("settings")
+                eff_user = update.effective_user
+                await report_incident(
+                    bot=context.bot,
+                    chat_id=update.effective_chat.id if update.effective_chat else None,
+                    stage="order_confirm_db",
+                    title="Không mở được DB khi xác nhận đơn — đơn nháp bị mất",
+                    raw_text=json.dumps(draft, ensure_ascii=False)[:1000],
+                    admin_chat_id=getattr(settings, "telegram_super_admin_id", None),
+                    user_chat_id=eff_user.id if eff_user else None,
+                )
+                await query.edit_message_text(USER_RETRY_ACTION)
                 return
 
             phone = draft["customer_phone"]
@@ -445,7 +458,19 @@ async def handle_mutation_callback(
         db_ctx = _get_active_db_context(context)
         async with db_ctx as active_db:
             if not active_db or not order_id:
-                await query.edit_message_text("⚠️ Lỗi cơ sở dữ liệu. Bác vui lòng thử lại sau!")
+                from src.services.incident import USER_RETRY_ACTION, report_incident
+
+                settings = context.application.bot_data.get("settings")
+                await report_incident(
+                    bot=context.bot,
+                    chat_id=update.effective_chat.id if update.effective_chat else None,
+                    stage="mutation_confirm_db",
+                    title="Không mở được DB khi xác nhận sửa đơn — thay đổi bị mất",
+                    raw_text=json.dumps(delta_dict, ensure_ascii=False)[:1000],
+                    admin_chat_id=getattr(settings, "telegram_super_admin_id", None),
+                    user_chat_id=user_id,
+                )
+                await query.edit_message_text(USER_RETRY_ACTION)
                 return
 
             success, changes, fresh_order = await mutate_order_with_lock(

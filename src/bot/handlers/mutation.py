@@ -26,6 +26,7 @@ from src.db.orders import (
     hydrate_customer_stats,
 )
 from src.models.order import Order, OrderStatus
+from src.services.incident import USER_RETRY_ACTION, USER_RETRY_MUTATION
 from src.services.intent_router import extract_order_id_from_reply, parse_fast_path_status
 from src.services.mutation_extractor import (
     extract_mutation_delta,
@@ -52,6 +53,31 @@ def _get_active_db_context(context: ContextTypes.DEFAULT_TYPE):
     )
     return nullcontext(db) if db else get_db_connection(db_path)
 
+
+async def _report_mutation_failure(
+    update: Update,
+    context: ContextTypes.DEFAULT_TYPE,
+    stage: str,
+    title: str,
+    raw_text: str,
+    exc: BaseException | None = None,
+) -> None:
+    """Record a failed order edit and alert the admin, mirroring the ingest path."""
+    from src.services.incident import report_incident
+
+    app_context = context.application.bot_data.get("app_context")
+    settings = getattr(app_context, "settings", None) or context.application.bot_data.get("settings")
+    user = update.effective_user
+    await report_incident(
+        bot=context.bot,
+        chat_id=update.effective_chat.id if update.effective_chat else None,
+        stage=stage,
+        title=title,
+        raw_text=raw_text,
+        exc=exc,
+        admin_chat_id=getattr(settings, "telegram_super_admin_id", None),
+        user_chat_id=user.id if user and isinstance(user.id, int) else None,
+    )
 
 async def handle_mutation_flow(
     update: Update, context: ContextTypes.DEFAULT_TYPE, text: str
@@ -109,9 +135,10 @@ async def handle_mutation_flow(
     )
 
     if not openai_client or not settings:
-        await update.message.reply_text(
-            "⚠️ Hệ thống bóc tách đang bận hoặc gián đoạn kết nối. Bác vui lòng thử gửi lại câu lệnh sửa đơn sau giây lát nhé!"
+        await _report_mutation_failure(
+            update, context, "mutation_extraction", "OpenAI client/settings thiếu", text
         )
+        await update.message.reply_text(USER_RETRY_MUTATION)
         return
 
     active_model = (
@@ -121,10 +148,14 @@ async def handle_mutation_flow(
     # 3. PHASE 1: FIND TARGET ORDER(S)
     matches: list[Order] = []
     delta_pre = None
+    last_error: Exception | None = None
 
     async with db_ctx as db:
         if not db:
-            await update.message.reply_text("⚠️ Lỗi cơ sở dữ liệu. Bác vui lòng thử lại sau!")
+            await _report_mutation_failure(
+                update, context, "mutation_db", "Không mở được DB khi sửa đơn", text
+            )
+            await update.message.reply_text(USER_RETRY_ACTION)
             return
 
         if effective_order_id:
@@ -258,17 +289,24 @@ async def handle_mutation_flow(
                 bot_data=context.application.bot_data,
             ),
         )
-    except Exception:
+    except Exception as exc:
         logger.exception("Failed to extract context-aware mutation delta")
         delta = None
+        last_error = exc
 
     if not delta and delta_pre:
         delta = delta_pre
 
     if not delta:
-        await update.message.reply_text(
-            "⚠️ Hệ thống bóc tách đang bận hoặc gián đoạn kết nối. Bác vui lòng thử gửi lại câu lệnh sửa đơn sau giây lát nhé!"
+        await _report_mutation_failure(
+            update,
+            context,
+            "mutation_extraction_empty",
+            "Không bóc được câu sửa đơn (LLM trả rỗng)",
+            text,
+            last_error,
         )
+        await update.message.reply_text(USER_RETRY_MUTATION)
         return
 
     delta_dict = delta.model_dump(exclude_unset=True, exclude_none=True)
