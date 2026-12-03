@@ -133,6 +133,7 @@ async def extract_mutation_delta(
     model_id: str,
     text: str,
     current_order: dict | None = None,
+    bot_data: dict | None = None,
 ) -> OrderMutationDelta | None:
     """Extract mutation delta using 2-tier fallback strategy (parse -> json_object) per MUT-03."""
     messages = [{"role": "system", "content": build_mutation_system_prompt()}]
@@ -181,6 +182,16 @@ async def extract_mutation_delta(
                 result = OrderMutationDelta.model_validate_json(cleaned_json)
         except Exception as e:
             logger.error("Tier 2 mutation extraction failed: %s", e)
+
+    if result is None and bot_data is not None:
+        from src.services.llm_probe import failover_active_model
+
+        new_model = await failover_active_model(bot_data)
+        if new_model:
+            logger.error("LLM_FAILOVER_RETRY: mutation extraction with %s", new_model)
+            result = await extract_mutation_delta(
+                client, new_model, text, current_order=current_order
+            )
 
     return result
 

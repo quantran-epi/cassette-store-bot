@@ -146,13 +146,15 @@ def _redact_pii(text: str) -> str:
 
 
 def _clean_json_markdown(text: str) -> str:
+    """Isolate outermost JSON object, tolerating prose or fences around it."""
     cleaned = text.strip()
     if cleaned.startswith("```"):
         first_newline = cleaned.find("\n")
         if first_newline != -1:
             cleaned = cleaned[first_newline + 1 :]
-        if cleaned.endswith("```"):
-            cleaned = cleaned[:-3]
+    match = re.search(r"\{[\s\S]*\}", cleaned)
+    if match:
+        return match.group(0).strip()
     return cleaned.strip()
 
 
@@ -346,8 +348,14 @@ async def extract_order_from_text(
     client: AsyncOpenAI,
     model_id: str,
     text: str,
+    bot_data: dict | None = None,
 ) -> ExtractedOrder | None:
-    """Extract order info using 2-tier fallback strategy (parse -> json_object) with regex fallback."""
+    """Extract order info using 2-tier fallback strategy (parse -> json_object) with regex fallback.
+
+    When both LLM tiers fail and ``bot_data`` is supplied, swap to a reachable model and
+    retry once. Returning a phone-only salvage when another model works is not acceptable:
+    the user asked for correct order data, not a stub.
+    """
     now_vn = datetime.now(VN_TZ)
     now_weekday = VN_WEEKDAYS[now_vn.weekday()]
     now_str = f"{now_vn.strftime('%Y-%m-%d %H:%M')} ({now_weekday})"
@@ -402,14 +410,26 @@ async def extract_order_from_text(
         except Exception as e:
             logger.error("Tier 2 LLM extraction failed: %s", e)
 
-    # If extraction succeeded or if we have phone in raw text, apply deterministic fallbacks
+    # If extraction succeeded, apply deterministic fallbacks.
     if result:
         return _apply_deterministic_fallbacks(result, text)
+
+    # Both tiers dead: if the failure looks like a dead model/API key and we have
+    # bot_data, fail over to a reachable model and retry once before degrading.
+    if bot_data is not None:
+        from src.services.llm_probe import failover_active_model
+
+        new_model = await failover_active_model(bot_data)
+        if new_model:
+            logger.error("LLM_FAILOVER_RETRY: retrying extraction with %s", new_model)
+            retried = await extract_order_from_text(client, new_model, text)
+            if retried:
+                return retried
 
     # If LLM completely failed (gateway timeout/error), try deterministic bare-minimum extraction
     phone = _find_phone_in_text(text)
     if phone:
-        logger.warning("LLM failed completely, salvaged basic order with regex phone")
+        logger.error("LLM_SALVAGE: only phone recovered, order fields missing")
         bare_order = ExtractedOrder(customer_phone=phone)
         return _apply_deterministic_fallbacks(bare_order, text)
 

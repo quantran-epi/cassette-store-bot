@@ -26,6 +26,33 @@ _MEDIA_GROUP_BUFFERS: dict[str, dict] = {}
 _PROCESSED_MEDIA_GROUPS: dict[str, float] = {}
 
 
+async def _report_failure(
+    update: Update,
+    context: ContextTypes.DEFAULT_TYPE,
+    stage: str,
+    title: str,
+    raw_text: str,
+    exc: BaseException | None = None,
+) -> None:
+    """Record an extraction failure and alert the admin so it gets traced and fixed."""
+    from src.services.incident import report_incident
+
+    settings = context.application.bot_data.get("settings")
+    admin_id = getattr(settings, "telegram_super_admin_id", None) or getattr(
+        settings, "fallback_super_admin_id", None
+    )
+    chat_id = update.effective_chat.id if update.effective_chat else None
+    await report_incident(
+        bot=context.bot,
+        chat_id=chat_id,
+        stage=stage,
+        title=title,
+        raw_text=raw_text,
+        exc=exc,
+        admin_chat_id=admin_id,
+    )
+
+
 def render_preview_card(draft: dict, stats: dict | None = None) -> tuple[str, InlineKeyboardMarkup]:
     """Format elderly-friendly HTML preview card and 1-tap inline buttons."""
     name = html.escape(draft.get("customer_name") or "[Chưa có]")
@@ -147,6 +174,13 @@ async def process_extracted_order(
 ) -> None:
     """Check customer history, auto-fill address, create draft, and reply with preview card."""
     if not extracted.customer_phone:
+        await _report_failure(
+            update,
+            context,
+            "draft_build_no_phone",
+            "Thiếu SĐT khách — không tạo được đơn",
+            raw_text,
+        )
         await update.message.reply_text(
             "Em không nhận diện được đơn hàng từ tin nhắn này. Bác vui lòng gửi lại tin nhắn có số điện thoại khách nhé!"
         )
@@ -340,6 +374,7 @@ async def handle_text_order(update: Update, context: ContextTypes.DEFAULT_TYPE) 
                         model_id=active_model,
                         text=text,
                         current_order=draft,
+                        bot_data=context.application.bot_data,
                     ),
                 )
             except Exception:
@@ -457,20 +492,40 @@ async def handle_text_order(update: Update, context: ContextTypes.DEFAULT_TYPE) 
                 client=openai_client,
                 model_id=active_model,
                 text=text,
+                bot_data=context.application.bot_data,
             ),
         )
-    except Exception:
+    except Exception as exc:
         logger.exception("Failed to extract order via 9router gateway")
+        await _report_failure(
+            update, context, "text_extraction", "Gateway/LLM lỗi khi bóc đơn", text, exc
+        )
         await update.message.reply_text(
             "⚠️ Hệ thống bóc tách đang bận hoặc gián đoạn kết nối. Bác vui lòng thử gửi lại tin nhắn sau giây lát nhé!"
         )
         return
 
     if not extracted:
+        await _report_failure(
+            update,
+            context,
+            "text_extraction_empty",
+            "Không bóc được đơn (LLM trả rỗng)",
+            text,
+        )
         await update.message.reply_text(
             "Em không nhận diện được đơn hàng từ tin nhắn này. Bác vui lòng gửi lại tin nhắn có số điện thoại khách nhé!"
         )
         return
+
+    if not extracted.customer_phone:
+        await _report_failure(
+            update,
+            context,
+            "text_extraction_no_phone",
+            "Bóc đơn thiếu SĐT — không tạo được đơn",
+            text,
+        )
 
     await process_extracted_order(update, context, extracted, raw_text=text, photo_file_ids=[])
 
@@ -507,16 +562,27 @@ async def _extract_and_process_photo_order(
                 client=openai_client,
                 model_id=active_model,
                 text=caption,
+                bot_data=context.application.bot_data,
             ),
         )
-    except Exception:
+    except Exception as exc:
         logger.exception("Failed to extract photo order caption via 9router gateway")
+        await _report_failure(
+            update, context, "photo_extraction", "Gateway/LLM lỗi khi bóc đơn ảnh", caption, exc
+        )
         await update.message.reply_text(
             "⚠️ Hệ thống bóc tách đang bận hoặc gián đoạn kết nối. Bác vui lòng thử gửi lại tin nhắn sau giây lát nhé!"
         )
         return
 
     if not extracted:
+        await _report_failure(
+            update,
+            context,
+            "photo_extraction_empty",
+            "Không bóc được đơn ảnh (LLM trả rỗng)",
+            caption,
+        )
         await update.message.reply_text(
             "Em không nhận diện được đơn hàng từ tin nhắn này. Bác vui lòng gửi lại tin nhắn có số điện thoại khách nhé!"
         )

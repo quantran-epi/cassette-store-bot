@@ -104,6 +104,93 @@ async def post_shutdown_cleanup(app: Application) -> None:
 
 HEARTBEAT_PATH = "/tmp/bot_heartbeat"
 JOB_HEARTBEAT_NAME = "bot_liveness_heartbeat"
+JOB_LLM_HEALTH_NAME = "llm_model_healthcheck"
+
+
+async def llm_health_job_callback(context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Probe the active model; fail over and alert admins when it stops answering.
+
+    Alerts only on state changes (healthy -> down, down -> healthy) so a total gateway
+    outage does not send one message every 10 minutes. Mirrors the whole-chain probe.
+    """
+    bot_data = context.bot_data
+    client = bot_data.get("openai_client")
+    current = bot_data.get("active_model_id")
+    if not client or not current:
+        return
+
+    from src.services.llm_probe import failover_active_model, probe_model_reachability
+
+    logger = logging.getLogger(__name__)
+    was_down = bot_data.get("llm_health_down", False)
+
+    ok, detail = await probe_model_reachability(client, current, timeout=8.0)
+    if ok:
+        if was_down:
+            bot_data["llm_health_down"] = False
+            logger.warning("LLM_HEALTH_RECOVERED: model %s answering again", current)
+            await _alert_admin(
+                context,
+                "✅ <b>MODEL LLM ĐÃ HOẠT ĐỘNG LẠI</b>\n"
+                f"Model: <code>{current}</code>\n"
+                "<i>Bot đã bóc tách đơn bình thường trở lại.</i>",
+            )
+        return
+
+    logger.error(
+        "LLM_MODEL_UNAVAILABLE: active model %s failed healthcheck: %s", current, detail
+    )
+    new_model = await failover_active_model(bot_data)
+
+    if new_model:
+        bot_data["llm_health_down"] = False
+        await _alert_admin(
+            context,
+            "⚠️ <b>MODEL LLM BỊ LỖI — ĐÃ TỰ CHUYỂN</b>\n"
+            f"Model cũ: <code>{current}</code>\n"
+            f"Model mới: <code>{new_model}</code>\n"
+            "<i>Bot đã tự chuyển sang model hoạt động để bóc tách đơn không bị gián đoạn.</i>",
+        )
+        return
+
+    # Total outage: alert once on transition, then stay quiet until recovery.
+    if was_down:
+        return
+    bot_data["llm_health_down"] = True
+    await _alert_admin(
+        context,
+        "🚨 <b>TOÀN BỘ MODEL LLM KHÔNG HOẠT ĐỘNG</b>\n"
+        f"Model đang chọn: <code>{current}</code>\n"
+        f"Lỗi: {detail[:200]}\n"
+        "<i>Bác cần kiểm tra lại 9router / API key ngay!</i>",
+    )
+
+
+async def _alert_admin(context: ContextTypes.DEFAULT_TYPE, text: str) -> None:
+    """Send an admin alert, swallowing Telegram errors so jobs never crash."""
+    settings = context.bot_data.get("settings")
+    admin_id = getattr(settings, "telegram_super_admin_id", None)
+    if not admin_id:
+        return
+    try:
+        await context.bot.send_message(chat_id=admin_id, text=text, parse_mode="HTML")
+    except Exception:
+        logging.getLogger(__name__).exception("Failed to alert admin about LLM health")
+
+
+def schedule_llm_health_job(app: Application) -> None:
+    """Run a model healthcheck every 10 minutes and self-heal on failure."""
+    jq = getattr(app, "job_queue", None)
+    if not jq:
+        return
+    for job in jq.get_jobs_by_name(JOB_LLM_HEALTH_NAME):
+        job.schedule_removal()
+    jq.run_repeating(
+        llm_health_job_callback,
+        interval=600,
+        first=60,
+        name=JOB_LLM_HEALTH_NAME,
+    )
 
 
 async def daily_backup_job_callback(context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -404,6 +491,12 @@ async def _do_sync(app: Application, db: aiosqlite.Connection, settings: Setting
     if active_model:
         app.bot_data["active_model_id"] = active_model
 
+    from src.db.settings import get_json_setting
+
+    app.bot_data["available_models"] = (
+        await get_json_setting(db, "available_models", default=[]) or []
+    )
+
     maint_mode = await get_maintenance_mode(db)
     app.bot_data["maintenance_mode"] = maint_mode
 
@@ -413,6 +506,7 @@ async def _do_sync(app: Application, db: aiosqlite.Connection, settings: Setting
     schedule_packed_orders_checker(app)
     schedule_inactivity_checker(app)
     schedule_heartbeat_job(app)
+    schedule_llm_health_job(app)
 
 
 async def startup_sync(app: Application) -> None:

@@ -18,6 +18,9 @@ __pycache__/
 .pytest_cache/
 .ruff_cache/
 
+# Runtime incident traces (contain customer chat text)
+logs/
+
 # Virtual environments
 venv/
 .venv/
@@ -37,3 +40,7 @@ build/
 # Claude Code local settings
 .claude/
 .gsd/
+
+# Captured browser traffic — contains real login payloads (VNPost credentials)
+*.har
+my.vnpost.vn.har

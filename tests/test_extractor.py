@@ -286,6 +286,30 @@ async def test_llm_extractor_markdown_fence_cleaning():
 
 
 @pytest.mark.asyncio
+async def test_llm_extractor_fence_with_prose_around_it():
+    """Real gateways (cc-high, deepseek) wrap the fence in prose; JSON must still parse."""
+    mock_client = MagicMock()
+    mock_client.beta.chat.completions.parse = AsyncMock(side_effect=Exception("parse error"))
+
+    payload = (
+        "Đơn tách được:\n\n```json\n"
+        '{"customer_name": "chị Lan", "customer_phone": "0912345678",\n'
+        ' "total_amount": 150000, "cod_amount": 150000, "payment_method": "COD"}\n'
+        "```\n\nThiếu: số nhà/đường.\n→ bỏ: phôi cụ thể."
+    )
+    mock_choice = MagicMock()
+    mock_choice.message.content = payload
+    mock_tier2_resp = MagicMock()
+    mock_tier2_resp.choices = [mock_choice]
+    mock_client.chat.completions.create = AsyncMock(return_value=mock_tier2_resp)
+
+    res = await extract_order_from_text(mock_client, "default-model", "raw text")
+    assert res is not None
+    assert res.customer_name == "chị Lan"
+    assert res.cod_amount == 150000
+
+
+@pytest.mark.asyncio
 async def test_llm_extractor_both_tiers_fail_returns_none():
     """If both Tier 1 and Tier 2 fail and no phone in text, returns None safely."""
     mock_client = MagicMock()

@@ -147,7 +147,12 @@ async def handle_mutation_flow(
                 try:
                     delta_pre = await run_with_typing(
                         update.message.chat,
-                        extract_mutation_delta(openai_client, active_model, text),
+                        extract_mutation_delta(
+                            openai_client,
+                            active_model,
+                            text,
+                            bot_data=context.application.bot_data,
+                        ),
                     )
                 except Exception:
                     logger.exception("Fallback delta extraction failed")
@@ -250,6 +255,7 @@ async def handle_mutation_flow(
                 active_model,
                 text,
                 current_order=target_order.model_dump(),
+                bot_data=context.application.bot_data,
             ),
         )
     except Exception:
@@ -347,6 +353,7 @@ async def handle_mutation_selection(
                     active_model,
                     original_text,
                     current_order=target_order.model_dump(),
+                    bot_data=context.application.bot_data,
                 )
                 if delta:
                     delta_dict = delta.model_dump(exclude_unset=True, exclude_none=True)
