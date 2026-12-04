@@ -37,8 +37,10 @@ env/
 dist/
 build/
 
-# Claude Code local settings
-.claude/
+# Claude Code local settings — skill is tracked so it survives a fresh clone;
+# runtime state and lock files stay local.
+.claude/*
+!.claude/skills/
 .gsd/
 
 # Captured browser traffic — contains real login payloads (VNPost credentials)
