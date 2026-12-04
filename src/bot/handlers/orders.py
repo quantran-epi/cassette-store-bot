@@ -83,6 +83,12 @@ async def handle_menu_reply(update: Update, context: ContextTypes.DEFAULT_TYPE) 
         return
 
     text = update.message.text.strip()
+
+    from src.bot.handlers.vnp_import import handle_vnp_text
+
+    if await handle_vnp_text(update, context, text):
+        return
+
     now_vn = datetime.now(TZ_VN)
 
     if text == "⏳ Đơn chờ làm":

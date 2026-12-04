@@ -2124,3 +2124,99 @@ def build_milestone_template_choice_keyboard() -> InlineKeyboardMarkup:
     )
 
 
+
+
+def _vnp_row_label(order: Order) -> str:
+    """Short label for a VNPost statement row: #id · name · tracking."""
+    name = (order.customer_name or "Khách").strip()
+    if len(name) > 14:
+        name = name[:13] + "…"
+    track = (order.tracking_code or "").strip()
+    return f"#{order.id} · {name} · {track}"[:60]
+
+
+def render_vnp_import_card(
+    file_name: str,
+    match,
+    pending_ids: set[int],
+) -> str:
+    """Render the VNPost statement confirmation card (per-order accept/reject)."""
+    pending = [o for o in match.will_update if o.id in pending_ids]
+    lines = [
+        "📥 <b>BÁO CÁO GIAO HÀNG COD</b>",
+        f"📄 File: {html.escape(file_name or 'báo cáo')}",
+        DIVIDER,
+        f"Tìm thấy <b>{len(match.matched)}</b> đơn khớp mã vận đơn.",
+        f"✅ Sẽ báo <b>giao thành công</b>: <b>{len(pending)}</b> đơn",
+        f"✔️ Đã giao rồi (bỏ qua): {len(match.already_delivered)} đơn",
+        f"🚫 Bom/huỷ (bỏ qua): {len(match.terminal_skipped)} đơn",
+        f"❔ Mã không có trong hệ thống: {len(match.missing_codes)}",
+    ]
+    if match.missing_codes:
+        lines.append(
+            "   <i>" + html.escape(", ".join(match.missing_codes[:10]))
+            + ("…" if len(match.missing_codes) > 10 else "") + "</i>"
+        )
+    lines.append(DIVIDER)
+    if pending:
+        lines.append("<b>Đơn chờ bác xác nhận:</b>")
+        for o in pending[:12]:
+            lines.append(f"• {html.escape(_vnp_row_label(o))}")
+        if len(pending) > 12:
+            lines.append(f"• <i>...và {len(pending) - 12} đơn khác nữa</i>")
+        lines.append("")
+        lines.append(
+            "Bác bấm <b>Nhận</b> để báo giao thành công từng đơn, hoặc <b>Nhận tất cả</b>."
+        )
+    else:
+        lines.append("Không còn đơn nào cần báo giao thành công.")
+    return "\n".join(lines)
+
+
+def build_vnp_import_keyboard(match, pending_ids: set[int]) -> InlineKeyboardMarkup:
+    """Per-order ✅Nhận / 🚫Huỷ rows plus accept-all / cancel."""
+    rows: list[list[InlineKeyboardButton]] = []
+    for o in match.will_update:
+        if o.id not in pending_ids:
+            continue
+        rows.append(
+            [
+                InlineKeyboardButton(
+                    f"✅ Nhận {_vnp_row_label(o)}", callback_data=f"vnp:ok:{o.id}"
+                ),
+                InlineKeyboardButton("🚫 Huỷ", callback_data=f"vnp:no:{o.id}"),
+            ]
+        )
+    if pending_ids:
+        rows.append(
+            [InlineKeyboardButton(f"✅ Nhận tất cả ({len(pending_ids)} đơn)", callback_data="vnp:all")]
+        )
+    rows.append([InlineKeyboardButton("❌ Huỷ bỏ báo cáo", callback_data="vnp:cancel")])
+    return InlineKeyboardMarkup(rows)
+
+
+def render_vnp_done_card(updated: Sequence[Order], rejected: int, match) -> str:
+    """Render the result card after applying a VNPost statement."""
+    lines = [
+        f"✅ <b>ĐÃ CẬP NHẬT {len(updated)} ĐƠN THÀNH CÔNG</b>",
+        DIVIDER,
+    ]
+    for o in updated[:15]:
+        lines.append(f"• <b>#{o.id}</b> · {html.escape(o.customer_name)} · {html.escape(o.tracking_code or '')}")
+    if len(updated) > 15:
+        lines.append(f"• <i>...và {len(updated) - 15} đơn khác</i>")
+    lines.append(DIVIDER)
+    if rejected:
+        lines.append(f"🚫 Bác đã bỏ qua {rejected} đơn (giữ nguyên trạng thái).")
+    if match.already_delivered:
+        lines.append(f"✔️ {len(match.already_delivered)} đơn trước đó đã giao rồi.")
+    if match.missing_codes:
+        lines.append(f"❔ {len(match.missing_codes)} mã không có trong hệ thống (bỏ qua).")
+    lines.append("Bác có thể tiếp tục công việc bình thường nhé!")
+    return "\n".join(lines)
+
+
+def build_vnp_done_keyboard() -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(
+        [[InlineKeyboardButton("❌ Đóng", callback_data="vnp:close")]]
+    )

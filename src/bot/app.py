@@ -43,6 +43,10 @@ from src.bot.handlers.order_actions import (
 )
 from src.bot.handlers.orders import handle_menu_reply, handle_order_nav_callback
 from src.bot.handlers.search import handle_customer_callback, handle_search_callback
+from src.bot.handlers.vnp_import import (
+    handle_vnp_callback,
+    handle_vnp_statement,
+)
 from src.bot.keyboards import DIVIDER
 from src.bot.logging_handler import RingBufferLogHandler
 from src.bot.security import UserRole, whitelist_gate
@@ -727,7 +731,7 @@ def build_application(settings: Settings, db: aiosqlite.Connection | None = None
     app.add_handler(
         MessageHandler(
             filters.Regex(
-                r"^(⏳ Đơn chờ làm|📦 Đơn đã đóng gói|📋 Xem theo ngày|✏️ Sửa đơn|🔍 Tra cứu đơn|🔄 Đổi trạng thái|❓ Trợ giúp)$"
+                r"^(⏳ Đơn chờ làm|📦 Đơn đã đóng gói|📋 Xem theo ngày|✏️ Sửa đơn|🔍 Tra cứu đơn|🔄 Đổi trạng thái|❓ Trợ giúp|✅ Nhận tất cả|❌ Huỷ bỏ báo cáo)$"
             ),
             handle_menu_reply,
         ),
@@ -822,9 +826,21 @@ def build_application(settings: Settings, db: aiosqlite.Connection | None = None
         MessageHandler(filters.PHOTO, handle_photo_order),
         group=0,
     )
-    # Backup restore uploads must be matched before the generic TEXT handler.
+    # Backup restore uploads must be matched before the generic TEXT handler;
+    # VNPost statements are handled first so they never reach backup/order ingestion.
+    app.add_handler(
+        MessageHandler(
+            filters.Document.FileExtension("xls") | filters.Document.FileExtension("xlsx"),
+            handle_vnp_statement,
+        ),
+        group=0,
+    )
     app.add_handler(
         MessageHandler(filters.Document.ALL, handle_backup_document),
+        group=0,
+    )
+    app.add_handler(
+        CallbackQueryHandler(handle_vnp_callback, pattern=r"^vnp:"),
         group=0,
     )
     app.add_handler(
