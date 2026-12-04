@@ -46,3 +46,4 @@ build/
 # Captured browser traffic — contains real login payloads (VNPost credentials)
 *.har
 my.vnpost.vn.har
+.claude/skills/coordinator-tele
