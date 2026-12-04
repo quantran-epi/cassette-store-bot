@@ -2126,15 +2126,6 @@ def build_milestone_template_choice_keyboard() -> InlineKeyboardMarkup:
 
 
 
-def _vnp_row_label(order: Order) -> str:
-    """Short label for a VNPost statement row: #id · name · tracking."""
-    name = (order.customer_name or "Khách").strip()
-    if len(name) > 14:
-        name = name[:13] + "…"
-    track = (order.tracking_code or "").strip()
-    return f"#{order.id} · {name} · {track}"[:60]
-
-
 def render_vnp_import_card(
     file_name: str,
     match,
@@ -2161,29 +2152,38 @@ def render_vnp_import_card(
     if pending:
         lines.append("<b>Đơn chờ bác xác nhận:</b>")
         for o in pending[:12]:
-            lines.append(f"• {html.escape(_vnp_row_label(o))}")
+            lines.append(
+                f"• #{o.id} · {html.escape((o.customer_name or 'Khách').strip())} · "
+                f"<code>{html.escape((o.tracking_code or '').strip())}</code>"
+            )
         if len(pending) > 12:
             lines.append(f"• <i>...và {len(pending) - 12} đơn khác nữa</i>")
         lines.append("")
         lines.append(
-            "Bác bấm <b>Nhận</b> để báo giao thành công từng đơn, hoặc <b>Nhận tất cả</b>."
+            "Bác bấm <b>Nhận</b> để báo giao thành công từng đơn, hoặc <b>Nhận tất cả</b>. "
+            "Mã vận đơn chạm vào là copy được, hoặc bấm nút <b>📋 Copy</b>."
         )
     else:
         lines.append("Không còn đơn nào cần báo giao thành công.")
     return "\n".join(lines)
 
 
+def _vnp_copy_button(order: Order) -> InlineKeyboardButton:
+    """Copy-to-clipboard button for one tracking code (Bot API CopyTextButton)."""
+    code = (order.tracking_code or "").strip()
+    return InlineKeyboardButton("📋 Copy", copy_text={"text": code})
+
+
 def build_vnp_import_keyboard(match, pending_ids: set[int]) -> InlineKeyboardMarkup:
-    """Per-order ✅Nhận / 🚫Huỷ rows plus accept-all / cancel."""
+    """Per-order ✅Nhận / 📋Copy / 🚫Huỷ rows plus accept-all / cancel."""
     rows: list[list[InlineKeyboardButton]] = []
     for o in match.will_update:
         if o.id not in pending_ids:
             continue
         rows.append(
             [
-                InlineKeyboardButton(
-                    f"✅ Nhận {_vnp_row_label(o)}", callback_data=f"vnp:ok:{o.id}"
-                ),
+                InlineKeyboardButton(f"✅ Nhận #{o.id}", callback_data=f"vnp:ok:{o.id}"),
+                _vnp_copy_button(o),
                 InlineKeyboardButton("🚫 Huỷ", callback_data=f"vnp:no:{o.id}"),
             ]
         )

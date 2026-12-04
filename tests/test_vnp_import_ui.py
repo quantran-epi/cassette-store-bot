@@ -40,8 +40,23 @@ def test_import_card_shows_counts_and_pending_rows():
 
     assert "BÁO CÁO GIAO HÀNG COD" in card
     assert "Sẽ báo <b>giao thành công</b>: <b>2</b> đơn" in card
-    assert "#1 ·" in card and "CK379298706VN" in card
+    assert "#1 ·" in card and "<code>CK379298706VN</code>" in card
     assert "KHONGCO123VN" in card
+
+
+def test_import_keyboard_has_copy_button_per_order():
+    kb = build_vnp_import_keyboard(_match(), {1, 2})
+    copies = [
+        btn
+        for row in kb.inline_keyboard
+        for btn in row
+        if btn.copy_text is not None
+    ]
+    codes = [c.copy_text["text"] for c in copies]
+
+    assert codes == ["CK379298706VN", "CJ370922251VN"]
+    for btn in copies:
+        assert btn.callback_data is None
 
 
 def test_import_keyboard_has_per_order_and_accept_all():

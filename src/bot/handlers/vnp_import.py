@@ -18,6 +18,7 @@ from src.bot.keyboards import (
 from src.bot.security import UserRole, require_role
 from src.services.delivery_import import StatementMatch, apply_delivered, match_statement_codes
 from src.services.delivery_statement import parse_statement
+from src.services.incident import report_incident
 
 logger = logging.getLogger(__name__)
 
@@ -123,7 +124,6 @@ async def handle_vnp_statement(update: Update, context: ContextTypes.DEFAULT_TYP
             "file_name": doc.file_name or "báo cáo COD",
             "match": match,
             "pending_ids": pending,
-            "db": db,
             "user_id": update.effective_user.id if update.effective_user else None,
             "user_name": update.effective_user.full_name if update.effective_user else None,
             "expires_at": time.time() + VNP_STATE_TTL_SECONDS,
@@ -206,27 +206,62 @@ async def handle_vnp_callback(update: Update, context: ContextTypes.DEFAULT_TYPE
 async def _apply(
     context: ContextTypes.DEFAULT_TYPE, state: dict[str, Any], user
 ) -> tuple[list, int]:
-    """Apply accepted orders, broadcast, and return (refreshed orders, rejected count)."""
+    """Apply accepted orders, broadcast, and return (refreshed orders, rejected count).
+
+    The DB connection is opened here, not stored in ``user_data``: the handler that
+    created the state closes its own ``async with`` block, so any connection kept in
+    the state would be dead by the time a callback runs.
+    """
     match: StatementMatch = state["match"]
     accepted = sorted(int(x) for x in state.get("accepted_ids", set()))
     rejected_count = len(match.will_update) - len(accepted)
-    db = state.get("db")
-    context.user_data.pop("vnp_import", None)
-    if db is None or not accepted:
+    if not accepted:
+        context.user_data.pop("vnp_import", None)
         return [], rejected_count
-    _, refreshed = await apply_delivered(
-        db,
-        accepted,
-        user_id=state.get("user_id"),
-        user_name=state.get("user_name"),
-    )
-    await _broadcast_delivered(context, db, refreshed, user)
+
+    async with _get_active_db_context(context) as db:
+        if not db:
+            raise RuntimeError("no database connection for VNPost import")
+        _, refreshed = await apply_delivered(
+            db,
+            accepted,
+            user_id=state.get("user_id"),
+            user_name=state.get("user_name"),
+        )
+        await _broadcast_delivered(context, db, refreshed, user)
+
+    context.user_data.pop("vnp_import", None)
     return refreshed, rejected_count
+
+
+_VNP_FAILED_TEXT = (
+    "⚠️ Cháu chưa cập nhật được các đơn này ạ. Bác bấm lại nút giúp cháu nhé — "
+    "các đơn vẫn giữ nguyên, chưa bị thay đổi gì."
+)
 
 
 async def _finish(query, context: ContextTypes.DEFAULT_TYPE, state: dict[str, Any]) -> None:
     """Apply the accepted orders and render the result card."""
-    refreshed, rejected_count = await _apply(context, state, query.from_user if query else None)
+    try:
+        refreshed, rejected_count = await _apply(
+            context, state, query.from_user if query else None
+        )
+    except Exception as exc:
+        logger.exception("VNPost import apply failed")
+        await report_incident(
+            bot=context.bot,
+            chat_id=query.message.chat_id if query.message else None,
+            stage="vnp_import_apply",
+            title=f"Không cập nhật được đơn từ báo cáo COD: {type(exc).__name__}",
+            raw_text="vnp:apply",
+            exc=exc,
+            user_chat_id=query.from_user.id if query.from_user else None,
+        )
+        if query.message:
+            await context.bot.send_message(
+                chat_id=query.message.chat_id, text=_VNP_FAILED_TEXT
+            )
+        return
     await _safe_edit(
         query,
         render_vnp_done_card(refreshed, rejected_count, state["match"]),
@@ -245,7 +280,22 @@ async def handle_vnp_text(
     if text == "✅ Nhận tất cả":
         state["accepted_ids"] = set(state.get("accepted_ids", set())) | _pending_ids(state)
         state["pending_ids"] = set()
-        refreshed, rejected_count = await _apply(context, state, update.effective_user)
+        try:
+            refreshed, rejected_count = await _apply(context, state, update.effective_user)
+        except Exception as exc:
+            logger.exception("VNPost import apply failed (text path)")
+            await report_incident(
+                bot=context.bot,
+                chat_id=message.chat_id if message else None,
+                stage="vnp_import_apply",
+                title=f"Không cập nhật được đơn từ báo cáo COD: {type(exc).__name__}",
+                raw_text="vnp:all (menu)",
+                exc=exc,
+                user_chat_id=update.effective_user.id if update.effective_user else None,
+            )
+            if message:
+                await message.reply_text(_VNP_FAILED_TEXT)
+            return True
         if message:
             await message.reply_text(
                 render_vnp_done_card(refreshed, rejected_count, state["match"]),
