@@ -57,8 +57,38 @@ async def _report_failure(
     )
 
 
+def render_zero_cod_warning(draft: dict) -> tuple[str, InlineKeyboardMarkup]:
+    """Warn that this order collects 0 đồng and offer the three ways out."""
+    draft_id = draft["draft_id"]
+    name = html.escape(draft.get("customer_name") or "[Chưa có]")
+    total = f"{draft.get('total_amount', 0):,} đ".replace(",", ".")
+    text = (
+        f"⚠️ <b>ĐƠN NÀY THU 0 ĐỒNG</b>\n"
+        f"👤 <b>KHÁCH:</b> {name}\n"
+        f"💰 <b>TỔNG TIỀN:</b> {total}\n"
+        f"💵 <b>TIỀN THU:</b> 0 đ\n"
+        f"{DIVIDER}\n"
+        f"Đơn này thật sự thu 0 đồng phải không bác?\n"
+        f"• Nếu đúng: bấm <b>✅ Đúng, thu 0 đồng</b>\n"
+        f"• Nếu gõ nhầm: bấm <b>✏️ Nhập lại số tiền thu</b> rồi gõ số tiền"
+    )
+    keyboard = InlineKeyboardMarkup(
+        [
+            [InlineKeyboardButton("✅ Đúng, thu 0 đồng", callback_data=f"ord:zc:{draft_id}")],
+            [InlineKeyboardButton("✏️ Nhập lại số tiền thu", callback_data=f"ord:ze:{draft_id}")],
+            [InlineKeyboardButton("❌ Huỷ bỏ", callback_data=f"ord:ca:{draft_id}")],
+        ]
+    )
+    return text, keyboard
+
+
 def render_preview_card(draft: dict, stats: dict | None = None) -> tuple[str, InlineKeyboardMarkup]:
     """Format elderly-friendly HTML preview card and 1-tap inline buttons."""
+    # A new order that collects nothing is usually a typo: show the warning itself
+    # instead of the normal preview, so the user sees it the moment it is parsed.
+    if not (draft.get("cod_amount") or 0):
+        return render_zero_cod_warning(draft)
+
     name = html.escape(draft.get("customer_name") or "[Chưa có]")
     phone = html.escape(draft.get("customer_phone") or "[Chưa có]")
     address_val = draft.get("shipping_address") or "[Chưa có]"

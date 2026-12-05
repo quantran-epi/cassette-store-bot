@@ -5,6 +5,7 @@ from telegram import Message, Update
 from telegram.ext import CallbackContext
 
 from src.bot.handlers.callbacks import handle_order_callback
+from src.bot.handlers.ingest import render_preview_card
 from src.bot.handlers.order_actions import handle_action_state_text
 from src.db.orders import list_orders_by_status
 from src.models.order import OrderStatus
@@ -159,3 +160,143 @@ async def test_retype_amount_rejects_garbage_and_keeps_draft(test_db):
     assert "Số tiền chưa đúng" in msg_update.message.reply_text.call_args[0][0]
     assert DRAFT_ID in context.user_data["pending_orders"]
     assert await list_orders_by_status(test_db, OrderStatus.CHO_LAM) == []
+
+
+def test_registered_dispatch_pattern_matches_every_button_we_emit():
+    """Regression: app.py registered ^ord:(cf|ca|ad|cs|bk|noop): without zc/ze, so
+    the warning buttons were dead in the live bot while the handler tests passed."""
+    import re
+
+    from telegram.ext import CallbackQueryHandler
+
+    from src.bot.app import build_application
+    from src.config import Settings
+
+    app = build_application(
+        Settings(
+            telegram_bot_token="123456:ABC-DEF1234ghIkl-zyx57W2v1u123ew11",
+            telegram_super_admin_id=123456789,
+            telegram_whitelist_user_ids=[123456789],
+            nine_router_base_url="https://test.9router.com/v1",
+            nine_router_api_key="test-key",
+            nine_router_model_id="test-model",
+        )
+    )
+    ord_handlers = [
+        h
+        for h in app.handlers.get(0, [])
+        if isinstance(h, CallbackQueryHandler) and "ord:" in str(h.pattern)
+    ]
+    assert len(ord_handlers) == 1, "expected one handler for the ord: namespace"
+    pattern = ord_handlers[0].pattern.pattern
+    for action in ("cf", "ca", "ad", "cs", "bk", "noop", "zc", "ze"):
+        assert re.match(pattern, f"ord:{action}:{DRAFT_ID}"), action
+    assert ord_handlers[0].callback is handle_order_callback
+
+
+def test_preview_of_zero_cod_order_is_the_warning_not_the_normal_card():
+    """The user must see the warning when the order is parsed, not only on confirm."""
+    text, markup = render_preview_card(_draft())
+    assert "ĐƠN NÀY THU 0 ĐỒNG" in text
+    assert "thật sự thu 0 đồng" in text
+    assert "ĐƠN HÀNG MỚI (Xem trước)" not in text
+    flat = [b.callback_data for row in markup.inline_keyboard for b in row]
+    assert flat == [f"ord:zc:{DRAFT_ID}", f"ord:ze:{DRAFT_ID}", f"ord:ca:{DRAFT_ID}"]
+
+
+def test_preview_of_paying_order_is_the_normal_card():
+    text, markup = render_preview_card(_draft(cod_amount=300000))
+    assert "ĐƠN HÀNG MỚI (Xem trước)" in text
+    assert "ĐƠN NÀY THU 0 ĐỒNG" not in text
+    flat = [b.callback_data for row in markup.inline_keyboard for b in row]
+    assert f"ord:cf:{DRAFT_ID}" in flat
+
+
+@pytest.mark.asyncio
+async def test_warning_button_is_dispatched_end_to_end(test_db):
+    """Offline dispatcher: the handler build_application registers, real PTB update,
+    real DB. Proves ord:zc reaches handle_order_callback, not a dead button."""
+    import json as _json
+
+    from telegram import Update
+    from telegram.ext import Application, CallbackQueryHandler
+    from telegram.request import BaseRequest
+
+    from src.bot.app import build_application
+    from src.config import Settings
+
+    class Offline(BaseRequest):
+        calls = []
+
+        @property
+        def read_timeout(self):
+            return 5
+
+        async def initialize(self):
+            pass
+
+        async def shutdown(self):
+            pass
+
+        async def do_request(self, url, method, request_data=None, **kwargs):
+            params = request_data.parameters if request_data else {}
+            Offline.calls.append((url.rsplit("/", 1)[-1], params))
+            if url.endswith("getMe"):
+                result = {"id": 999, "is_bot": True, "first_name": "Offline"}
+            elif url.endswith(("sendMessage", "editMessageText")):
+                result = {
+                    "message_id": 10,
+                    "date": 0,
+                    "chat": {"id": 123, "type": "private"},
+                    "text": params["text"],
+                }
+            else:
+                result = True
+            return 200, _json.dumps({"ok": True, "result": result}).encode()
+
+    built = build_application(
+        Settings(
+            telegram_bot_token="123456:ABC-DEF1234ghIkl-zyx57W2v1u123ew11",
+            telegram_super_admin_id=123456789,
+            telegram_whitelist_user_ids=[123456789],
+            nine_router_base_url="https://test.9router.com/v1",
+            nine_router_api_key="test-key",
+            nine_router_model_id="test-model",
+        )
+    )
+    registered = next(
+        h
+        for h in built.handlers[0]
+        if isinstance(h, CallbackQueryHandler) and "ord:" in str(h.pattern)
+    )
+
+    app = Application.builder().token("999:offline").request(Offline()).build()
+    app.add_handler(registered)
+    async with app:
+        # Private copy for this user; bot_data dict is already populated by build_application.
+        app._user_data[123] = {"pending_orders": {DRAFT_ID: _draft()}}  # noqa: SLF001
+        app.bot_data.update({"db": test_db, "whitelist_user_ids": {123}})
+        update = Update.de_json(
+            {
+                "update_id": 1,
+                "callback_query": {
+                    "id": "1",
+                    "from": {"id": 123, "is_bot": False, "first_name": "Tester"},
+                    "chat_instance": "offline",
+                    "data": f"ord:zc:{DRAFT_ID}",
+                    "message": {
+                        "message_id": 1,
+                        "date": 0,
+                        "chat": {"id": 123, "type": "private"},
+                        "text": "fixture",
+                    },
+                },
+            },
+            app.bot,
+        )
+        await app.process_update(update)
+
+    bodies = [p["text"] for e, p in Offline.calls if e in ("sendMessage", "editMessageText")]
+    assert any("ĐÃ LƯU ĐƠN HÀNG THÀNH CÔNG" in b for b in bodies), bodies
+    orders = await list_orders_by_status(test_db, OrderStatus.CHO_LAM)
+    assert len(orders) == 1 and orders[0].cod_amount == 0

@@ -34,7 +34,11 @@ from src.bot.handlers.base import (
     start_command,
 )
 from src.bot.handlers.bulk_status import handle_bulk_callback
-from src.bot.handlers.callbacks import handle_mutation_callback, handle_order_callback
+from src.bot.handlers.callbacks import (
+    ORDER_CALLBACK_PREFIX,
+    handle_mutation_callback,
+    handle_order_callback,
+)
 from src.bot.handlers.ingest import handle_photo_order, handle_text_order
 from src.bot.handlers.logs import handle_logs_callback, logs_command
 from src.bot.handlers.order_actions import (
@@ -819,7 +823,7 @@ def build_application(settings: Settings, db: aiosqlite.Connection | None = None
         group=0,
     )
     app.add_handler(
-        CallbackQueryHandler(handle_order_callback, pattern=r"^ord:(cf|ca|ad|cs|bk|noop):"),
+        CallbackQueryHandler(handle_order_callback, pattern=ORDER_CALLBACK_PREFIX),
         group=0,
     )
     app.add_handler(

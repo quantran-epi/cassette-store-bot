@@ -71,6 +71,7 @@ async def test_classification_through_dispatcher(tmp_path):
     async def preview(update, context):
         await process_extracted_order(update, context, ExtractedOrder(
             customer_phone="0901000001", items_text="Băng mới", total_amount=100000,
+            cod_amount=100000,
         ), raw_text="offline fixture")
 
     async def mutate(update, context):

@@ -12,7 +12,7 @@ from telegram.error import BadRequest
 from telegram.ext import ContextTypes
 
 from src.bot.handlers.base import run_with_typing
-from src.bot.handlers.ingest import render_preview_card
+from src.bot.handlers.ingest import render_preview_card, render_zero_cod_warning
 from src.bot.handlers.mutation import (
     handle_mutation_selection,
     handle_status_suggestion_selection,
@@ -42,7 +42,9 @@ from src.models.order import Order, OrderStatus, TapeItem
 
 logger = logging.getLogger(__name__)
 
-CALLBACK_PATTERN = re.compile(r"^ord:(cf|ca|ad|cs|bk|noop|zc|ze):([a-f0-9]{8})(?::(\d+))?$")
+# Single source of truth: app.py registers this prefix and the handlers parse it.
+ORDER_CALLBACK_PREFIX = r"^ord:(cf|ca|ad|cs|bk|noop|zc|ze):"
+CALLBACK_PATTERN = re.compile(ORDER_CALLBACK_PREFIX + r"([a-f0-9]{8})(?::(\d+))?$")
 MUTATION_CALLBACK_PATTERN = re.compile(
     r"^ord_mut_(cf|ca|sel|st):([a-f0-9]{8})(?::(.*))?$"
 )
@@ -243,31 +245,6 @@ async def handle_order_callback(update: Update, context: ContextTypes.DEFAULT_TY
                 await query.edit_message_text(msg, reply_markup=markup)
 
         await persist_draft_order(update, context, draft, send)
-
-
-def render_zero_cod_warning(draft: dict) -> tuple[str, InlineKeyboardMarkup]:
-    """Confirm a 0-đồng collection before saving the order."""
-    draft_id = draft["draft_id"]
-    name = html.escape(draft.get("customer_name") or "[Chưa có]")
-    total = f"{draft.get('total_amount', 0):,} đ".replace(",", ".")
-    text = (
-        f"⚠️ <b>ĐƠN NÀY THU 0 ĐỒNG</b>\n"
-        f"👤 <b>KHÁCH:</b> {name}\n"
-        f"💰 <b>TỔNG TIỀN:</b> {total}\n"
-        f"💵 <b>TIỀN THU:</b> 0 đ\n"
-        f"{DIVIDER}\n"
-        f"Đơn này thật sự thu 0 đồng phải không bác?\n"
-        f"• Nếu đúng: bấm <b>✅ Đúng, thu 0 đồng</b>\n"
-        f"• Nếu gõ nhầm: bấm <b>✏️ Nhập lại số tiền thu</b> rồi gõ số tiền"
-    )
-    keyboard = InlineKeyboardMarkup(
-        [
-            [InlineKeyboardButton("✅ Đúng, thu 0 đồng", callback_data=f"ord:zc:{draft_id}")],
-            [InlineKeyboardButton("✏️ Nhập lại số tiền thu", callback_data=f"ord:ze:{draft_id}")],
-            [InlineKeyboardButton("❌ Huỷ bỏ", callback_data=f"ord:ca:{draft_id}")],
-        ]
-    )
-    return text, keyboard
 
 
 async def persist_draft_order(
