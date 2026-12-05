@@ -929,6 +929,31 @@ async def handle_action_state_text(
                 )
             return True
 
+    if action == "await_zero_cod" and update.message and update.message.text:
+        draft_id = state.get("draft_id")
+        raw = update.message.text.strip()
+        amt = parse_vnd_amount(raw)
+        if amt is None or amt < 0:
+            await update.message.reply_text(
+                "⚠️ Số tiền chưa đúng. Bác gõ lại giúp cháu nhé (ví dụ: 300k hoặc 300000)."
+            )
+            return True
+
+        context.user_data.pop("action_state", None)
+        pending_orders = context.user_data.get("pending_orders", {})
+        draft = pending_orders.pop(draft_id, None)
+        if not draft:
+            await update.message.reply_text("Thao tác hết hạn, bác vui lòng gửi lại tin nhắn nhé!")
+            return True
+
+        draft["cod_amount"] = amt
+        context.user_data.pop("active_draft_id", None)
+
+        from src.bot.handlers.callbacks import persist_draft_order
+
+        await persist_draft_order(update, context, draft)
+        return True
+
     if action == "await_tracking" and order_id and update.message and update.message.text:
         tracking_code = update.message.text.strip()
         # Security mitigation T-03-04: strip whitespace, max 100 chars, non-empty

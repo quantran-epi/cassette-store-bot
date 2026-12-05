@@ -42,7 +42,7 @@ from src.models.order import Order, OrderStatus, TapeItem
 
 logger = logging.getLogger(__name__)
 
-CALLBACK_PATTERN = re.compile(r"^ord:(cf|ca|ad|cs|bk|noop):([a-f0-9]{8})(?::(\d+))?$")
+CALLBACK_PATTERN = re.compile(r"^ord:(cf|ca|ad|cs|bk|noop|zc|ze):([a-f0-9]{8})(?::(\d+))?$")
 MUTATION_CALLBACK_PATTERN = re.compile(
     r"^ord_mut_(cf|ca|sel|st):([a-f0-9]{8})(?::(.*))?$"
 )
@@ -188,184 +188,266 @@ async def handle_order_callback(update: Update, context: ContextTypes.DEFAULT_TY
         pending_orders.pop(draft_id, None)
         if context.user_data:
             context.user_data.pop("active_draft_id", None)
+            context.user_data.pop("action_state", None)
         await query.edit_message_text(
             "❌ <b>ĐÃ HUỶ ĐƠN HÀNG</b>\n<i>Đơn nháp đã được huỷ bỏ.</i>",
             parse_mode="HTML",
         )
         return
 
+    # Handle "retype the collected amount" from the 0-đồng warning
+    if action == "ze":
+        context.user_data["action_state"] = {
+            "action": "await_zero_cod",
+            "draft_id": draft_id,
+            "expires_at": time.time() + 300,
+        }
+        cancel_kb = InlineKeyboardMarkup(
+            [[InlineKeyboardButton("❌ Huỷ bỏ", callback_data=f"ord:ca:{draft_id}")]]
+        )
+        text = (
+            "💵 <b>NHẬP SỐ TIỀN THU</b>\n\n"
+            "Bác gõ số tiền thu của đơn này nhé (ví dụ: <b>300k</b> hoặc <b>300000</b>).\n\n"
+            "<i>(Thời gian chờ là 5 phút)</i>"
+        )
+        try:
+            await query.edit_message_text(text, reply_markup=cancel_kb, parse_mode="HTML")
+        except BadRequest as e:
+            if "Message is not modified" not in str(e):
+                raise
+        return
+
     # Handle confirmation (persist customer & order to SQLite)
-    if action == "cf":
+    if action in ("cf", "zc"):
+        # A brand-new order collecting 0 đồng is far more often a typo than a gift.
+        # Ask once before saving; "zc" is the user saying "yes, really 0".
+        if action == "cf" and not (draft.get("cod_amount") or 0):
+            text, reply_markup = render_zero_cod_warning(draft)
+            try:
+                await query.edit_message_text(text, reply_markup=reply_markup, parse_mode="HTML")
+            except BadRequest as e:
+                if "Message is not modified" not in str(e):
+                    raise
+            return
+
         pending_orders.pop(draft_id, None)
         if context.user_data:
             context.user_data.pop("active_draft_id", None)
+            if context.user_data.get("action_state", {}).get("action") == "await_zero_cod":
+                context.user_data.pop("action_state", None)
 
-        db_ctx = _get_active_db_context(context)
-
-        async with db_ctx as active_db:
-            if not active_db:
-                logger.error("Database connection could not be established")
-                from src.services.incident import USER_RETRY_ACTION, report_incident
-
-                settings = context.application.bot_data.get("settings")
-                eff_user = update.effective_user
-                await report_incident(
-                    bot=context.bot,
-                    chat_id=update.effective_chat.id if update.effective_chat else None,
-                    stage="order_confirm_db",
-                    title="Không mở được DB khi xác nhận đơn — đơn nháp bị mất",
-                    raw_text=json.dumps(draft, ensure_ascii=False)[:1000],
-                    admin_chat_id=getattr(settings, "telegram_super_admin_id", None),
-                    user_chat_id=eff_user.id if eff_user else None,
-                )
-                await query.edit_message_text(USER_RETRY_ACTION)
-                return
-
-            phone = draft["customer_phone"]
-            name = draft["customer_name"] or "Khách lẻ"
-            address = draft["shipping_address"] or ""
-
-            # Match or create customer
-            customer = await get_customer_by_phone(active_db, phone)
-            if not customer:
-                addresses = [address] if address else []
-                new_customer = Customer(
-                    name=name,
-                    phones=[phone],
-                    addresses=addresses,
-                    notes="",
-                )
-                cust_id = await create_customer(active_db, new_customer)
-                customer = new_customer
-                customer.id = cust_id
+        async def send(msg: str, markup=None, parse_mode=None) -> None:
+            if parse_mode:
+                await query.edit_message_text(msg, reply_markup=markup, parse_mode=parse_mode)
             else:
-                # If customer provided a new address, append idempotently (D-06)
-                if address:
-                    await add_address(active_db, customer.id, address)
+                await query.edit_message_text(msg, reply_markup=markup)
 
+        await persist_draft_order(update, context, draft, send)
+
+
+def render_zero_cod_warning(draft: dict) -> tuple[str, InlineKeyboardMarkup]:
+    """Confirm a 0-đồng collection before saving the order."""
+    draft_id = draft["draft_id"]
+    name = html.escape(draft.get("customer_name") or "[Chưa có]")
+    total = f"{draft.get('total_amount', 0):,} đ".replace(",", ".")
+    text = (
+        f"⚠️ <b>ĐƠN NÀY THU 0 ĐỒNG</b>\n"
+        f"👤 <b>KHÁCH:</b> {name}\n"
+        f"💰 <b>TỔNG TIỀN:</b> {total}\n"
+        f"💵 <b>TIỀN THU:</b> 0 đ\n"
+        f"{DIVIDER}\n"
+        f"Đơn này thật sự thu 0 đồng phải không bác?\n"
+        f"• Nếu đúng: bấm <b>✅ Đúng, thu 0 đồng</b>\n"
+        f"• Nếu gõ nhầm: bấm <b>✏️ Nhập lại số tiền thu</b> rồi gõ số tiền"
+    )
+    keyboard = InlineKeyboardMarkup(
+        [
+            [InlineKeyboardButton("✅ Đúng, thu 0 đồng", callback_data=f"ord:zc:{draft_id}")],
+            [InlineKeyboardButton("✏️ Nhập lại số tiền thu", callback_data=f"ord:ze:{draft_id}")],
+            [InlineKeyboardButton("❌ Huỷ bỏ", callback_data=f"ord:ca:{draft_id}")],
+        ]
+    )
+    return text, keyboard
+
+
+async def persist_draft_order(
+    update: Update,
+    context: ContextTypes.DEFAULT_TYPE,
+    draft: dict,
+    send=None,
+) -> None:
+    """Persist a confirmed draft (customer + order + reminder) and show the success card."""
+    if send is None:
+
+        async def send(text: str, reply_markup=None, parse_mode=None) -> None:
+            await update.message.reply_text(
+                text, reply_markup=reply_markup, parse_mode=parse_mode
+            )
+
+    db_ctx = _get_active_db_context(context)
+
+    async with db_ctx as active_db:
+        if not active_db:
+            logger.error("Database connection could not be established")
+            from src.services.incident import USER_RETRY_ACTION, report_incident
+
+            settings = context.application.bot_data.get("settings")
             eff_user = update.effective_user
-            creator_id = eff_user.id if eff_user and isinstance(eff_user.id, int) else None
-            creator_name = str(eff_user.full_name) if eff_user and isinstance(eff_user.full_name, str) else None
+            await report_incident(
+                bot=context.bot,
+                chat_id=update.effective_chat.id if update.effective_chat else None,
+                stage="order_confirm_db",
+                title="Không mở được DB khi xác nhận đơn — đơn nháp bị mất",
+                raw_text=json.dumps(draft, ensure_ascii=False)[:1000],
+                admin_chat_id=getattr(settings, "telegram_super_admin_id", None),
+                user_chat_id=eff_user.id if eff_user else None,
+            )
+            await send(USER_RETRY_ACTION)
+            return
 
-            # Create Order
-            final_name = name or customer.name
-            new_order = Order(
-                customer_id=customer.id,
-                customer_name=final_name,
-                customer_phone=phone,
-                shipping_address=address,
-                items_text=draft.get("items_text") or "",
-                tape_quantity=draft.get("tape_quantity"),
-                tapes=[TapeItem(**t) for t in draft.get("tapes") or []],
-                tape_genres=draft.get("tape_genres") or [],
-                tape_artists=draft.get("tape_artists") or [],
-                total_amount=draft.get("total_amount", 0),
-                cod_amount=draft.get("cod_amount", 0),
-                payment_method=draft.get("payment_method", "COD"),
-                status=OrderStatus.CHO_LAM,
-                photo_file_ids=draft.get("photo_file_ids") or [],
-                raw_text=draft.get("raw_text") or "",
-                notes=draft.get("notes") or "",
+        phone = draft["customer_phone"]
+        name = draft["customer_name"] or "Khách lẻ"
+        address = draft["shipping_address"] or ""
+
+        # Match or create customer
+        customer = await get_customer_by_phone(active_db, phone)
+        if not customer:
+            addresses = [address] if address else []
+            new_customer = Customer(
+                name=name,
+                phones=[phone],
+                addresses=addresses,
+                notes="",
+            )
+            cust_id = await create_customer(active_db, new_customer)
+            customer = new_customer
+            customer.id = cust_id
+        else:
+            # If customer provided a new address, append idempotently (D-06)
+            if address:
+                await add_address(active_db, customer.id, address)
+
+        eff_user = update.effective_user
+        creator_id = eff_user.id if eff_user and isinstance(eff_user.id, int) else None
+        creator_name = str(eff_user.full_name) if eff_user and isinstance(eff_user.full_name, str) else None
+
+        # Create Order
+        final_name = name or customer.name
+        new_order = Order(
+            customer_id=customer.id,
+            customer_name=final_name,
+            customer_phone=phone,
+            shipping_address=address,
+            items_text=draft.get("items_text") or "",
+            tape_quantity=draft.get("tape_quantity"),
+            tapes=[TapeItem(**t) for t in draft.get("tapes") or []],
+            tape_genres=draft.get("tape_genres") or [],
+            tape_artists=draft.get("tape_artists") or [],
+            total_amount=draft.get("total_amount", 0),
+            cod_amount=draft.get("cod_amount", 0),
+            payment_method=draft.get("payment_method", "COD"),
+            status=OrderStatus.CHO_LAM,
+            photo_file_ids=draft.get("photo_file_ids") or [],
+            raw_text=draft.get("raw_text") or "",
+            notes=draft.get("notes") or "",
+            created_by_user_id=creator_id,
+            created_by_name=creator_name,
+        )
+        order_id = await create_order(active_db, new_order)
+        new_order.id = order_id
+
+        # Save reminder if extracted in draft
+        reminder_tag = ""
+        if draft.get("reminder_at"):
+            from src.db.reminders import create_reminder
+            from src.models.reminder import Reminder, ReminderStatus
+
+            rem = Reminder(
+                id=None,
+                order_id=order_id,
+                remind_at=draft["reminder_at"],
+                reminder_text=draft.get("reminder_note") or draft.get("notes") or "Yêu cầu giao hàng / nhắc việc",
+                status=ReminderStatus.PENDING,
                 created_by_user_id=creator_id,
-                created_by_name=creator_name,
             )
-            order_id = await create_order(active_db, new_order)
-            new_order.id = order_id
+            await create_reminder(active_db, rem)
+            reminder_tag = f"\n⏰ <b>Lịch nhắc:</b> {draft['reminder_at']} - {html.escape(rem.reminder_text)}"
 
-            # Save reminder if extracted in draft
-            reminder_tag = ""
-            if draft.get("reminder_at"):
-                from src.db.reminders import create_reminder
-                from src.models.reminder import Reminder, ReminderStatus
+        # Broadcast new order to all whitelist users
+        from src.services.notifications import (
+            broadcast_to_whitelist,
+            build_order_view_button,
+            format_order_created_broadcast,
+        )
 
-                rem = Reminder(
-                    id=None,
-                    order_id=order_id,
-                    remind_at=draft["reminder_at"],
-                    reminder_text=draft.get("reminder_note") or draft.get("notes") or "Yêu cầu giao hàng / nhắc việc",
-                    status=ReminderStatus.PENDING,
-                    created_by_user_id=creator_id,
-                )
-                await create_reminder(active_db, rem)
-                reminder_tag = f"\n⏰ <b>Lịch nhắc:</b> {draft['reminder_at']} - {html.escape(rem.reminder_text)}"
+        whitelist_ids = context.bot_data.get("whitelist_user_ids", set())
+        b_msg = format_order_created_broadcast(new_order)
+        await run_with_typing(
+            update.effective_chat,
+            broadcast_to_whitelist(
+                context.bot,
+                whitelist_ids,
+                b_msg,
+                reply_markup=build_order_view_button(order_id),
+                exclude_user_id=creator_id,
+            ),
+        )
 
-            # Broadcast new order to all whitelist users
-            from src.services.notifications import (
-                broadcast_to_whitelist,
-                build_order_view_button,
-                format_order_created_broadcast,
+        # Check milestone triggers for non-delivered/all orders
+        from src.services.milestones import check_and_trigger_milestones
+
+        try:
+            await check_and_trigger_milestones(
+                bot=context.bot,
+                db=active_db,
+                trigger_point="order_created",
             )
+        except Exception as e:
+            logger.warning("Milestone check failed on order created: %s", e)
 
-            whitelist_ids = context.bot_data.get("whitelist_user_ids", set())
-            b_msg = format_order_created_broadcast(new_order)
-            await run_with_typing(
-                update.effective_chat,
-                broadcast_to_whitelist(
-                    context.bot,
-                    whitelist_ids,
-                    b_msg,
-                    reply_markup=build_order_view_button(order_id),
-                    exclude_user_id=creator_id,
-                ),
-            )
+        photo_tag = ""
+        if new_order.photo_file_ids:
+            photo_tag = f"\n📷 <b>ẢNH ĐÍNH KÈM:</b> {len(new_order.photo_file_ids)} ảnh"
 
-            # Check milestone triggers for non-delivered/all orders
-            from src.services.milestones import check_and_trigger_milestones
+        notes_tag = ""
+        if new_order.notes:
+            notes_tag = f"\n📝 <b>GHI CHÚ:</b> {html.escape(new_order.notes)}"
 
-            try:
-                await check_and_trigger_milestones(
-                    bot=context.bot,
-                    db=active_db,
-                    trigger_point="order_created",
-                )
-            except Exception as e:
-                logger.warning("Milestone check failed on order created: %s", e)
+        success_card = (
+            f"✅ <b>ĐÃ LƯU ĐƠN HÀNG THÀNH CÔNG</b>\n"
+            f"📦 <b>MÃ ĐƠN:</b> <code>#{order_id}</code>\n"
+            f"👤 <b>KHÁCH:</b> {html.escape(final_name)}\n"
+            f"📞 <b>SĐT:</b> <code>{phone}</code>\n"
+            f"💰 <b>TỔNG TIỀN:</b> <b>{new_order.total_amount:,} đ</b>\n"
+            f"💵 <b>TIỀN COD THU:</b> <b>{new_order.cod_amount:,} đ</b>"
+            f"{notes_tag}"
+            f"{reminder_tag}"
+            f"{photo_tag}\n"
+            f"🔄 <b>TRẠNG THÁI:</b> <i>Chờ làm</i>"
+        ).replace(",", ".")
 
-            photo_tag = ""
-            if new_order.photo_file_ids:
-                photo_tag = f"\n📷 <b>ẢNH ĐÍNH KÈM:</b> {len(new_order.photo_file_ids)} ảnh"
-
-            notes_tag = ""
-            if new_order.notes:
-                notes_tag = f"\n📝 <b>GHI CHÚ:</b> {html.escape(new_order.notes)}"
-
-            success_card = (
-                f"✅ <b>ĐÃ LƯU ĐƠN HÀNG THÀNH CÔNG</b>\n"
-                f"📦 <b>MÃ ĐƠN:</b> <code>#{order_id}</code>\n"
-                f"👤 <b>KHÁCH:</b> {html.escape(final_name)}\n"
-                f"📞 <b>SĐT:</b> <code>{phone}</code>\n"
-                f"💰 <b>TỔNG TIỀN:</b> <b>{new_order.total_amount:,} đ</b>\n"
-                f"💵 <b>TIỀN COD THU:</b> <b>{new_order.cod_amount:,} đ</b>"
-                f"{notes_tag}"
-                f"{reminder_tag}"
-                f"{photo_tag}\n"
-                f"🔄 <b>TRẠNG THÁI:</b> <i>Chờ làm</i>"
-            ).replace(",", ".")
-
-            success_kb = InlineKeyboardMarkup(
+        success_kb = InlineKeyboardMarkup(
+            [
                 [
-                    [
-                        InlineKeyboardButton(
-                            "🚚 Nhập mã vận đơn", callback_data=f"ord_act:track:{order_id}"
-                        ),
-                        InlineKeyboardButton(
-                            "🚚 Tạo mã đơn", callback_data=f"ord_act:ship_helper:{order_id}"
-                        ),
-                    ],
-                    [
-                        InlineKeyboardButton(
-                            "⏰ Thêm nhắc lịch", callback_data=f"ord_act:remind:{order_id}"
-                        ),
-                        InlineKeyboardButton(
-                            "📦 Xem chi tiết", callback_data=f"ord_v:{order_id}"
-                        ),
-                    ],
-                ]
-            )
+                    InlineKeyboardButton(
+                        "🚚 Nhập mã vận đơn", callback_data=f"ord_act:track:{order_id}"
+                    ),
+                    InlineKeyboardButton(
+                        "🚚 Tạo mã đơn", callback_data=f"ord_act:ship_helper:{order_id}"
+                    ),
+                ],
+                [
+                    InlineKeyboardButton(
+                        "⏰ Thêm nhắc lịch", callback_data=f"ord_act:remind:{order_id}"
+                    ),
+                    InlineKeyboardButton(
+                        "📦 Xem chi tiết", callback_data=f"ord_v:{order_id}"
+                    ),
+                ],
+            ]
+        )
 
-            await query.edit_message_text(
-                success_card, reply_markup=success_kb, parse_mode="HTML"
-            )
+        await send(success_card, success_kb, "HTML")
 
 
 async def handle_mutation_callback(
