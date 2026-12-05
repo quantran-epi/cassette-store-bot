@@ -108,15 +108,15 @@ async def test_zero_confirmed_saves_order_with_zero_cod(test_db):
 
 
 @pytest.mark.asyncio
-async def test_retype_amount_prompt_then_text_saves_new_cod(test_db):
-    """ord:ze prompts, then typed '250k' saves the order with 250000."""
+async def test_retype_amount_shows_preview_and_does_not_save(test_db):
+    """ord:ze then '250k': the new amount is shown on a fresh preview and NO order
+    is written until the user presses confirm on that preview."""
     context = _ctx(test_db, _draft())
     update, query = _query_update(f"ord:ze:{DRAFT_ID}")
 
     await handle_order_callback(update, context)
 
-    prompt = _sent_text(query)
-    assert "NHẬP SỐ TIỀN THU" in prompt
+    assert "NHẬP SỐ TIỀN THU" in _sent_text(query)
     assert context.user_data["action_state"]["action"] == "await_zero_cod"
     assert DRAFT_ID in context.user_data["pending_orders"]
 
@@ -131,10 +131,50 @@ async def test_retype_amount_prompt_then_text_saves_new_cod(test_db):
 
     assert handled is True
     assert "action_state" not in context.user_data
-    assert DRAFT_ID not in context.user_data["pending_orders"]
+    # Draft kept, nothing written yet
+    assert DRAFT_ID in context.user_data["pending_orders"]
+    assert await list_orders_by_status(test_db, OrderStatus.CHO_LAM) == []
+
+    args, kwargs = msg_update.message.reply_text.call_args
+    body = kwargs["text"]
+    assert "TIỀN THU MỚI:" in body and "250.000 đ" in body
+    assert "bấm nút bên dưới để xác nhận" in body
+    buttons = [b for row in kwargs["reply_markup"].inline_keyboard for b in row]
+    confirm = next(b for b in buttons if b.callback_data == f"ord:cf:{DRAFT_ID}")
+    assert "Xác nhận lưu" in confirm.text
+
+    # Pressing confirm on that preview is what saves, with the new amount.
+    confirm_update, confirm_query = _query_update(f"ord:cf:{DRAFT_ID}")
+    await handle_order_callback(confirm_update, context)
+    assert "ĐÃ LƯU ĐƠN HÀNG THÀNH CÔNG" in _sent_text(confirm_query)
     orders = await list_orders_by_status(test_db, OrderStatus.CHO_LAM)
-    assert len(orders) == 1
-    assert orders[0].cod_amount == 250000
+    assert len(orders) == 1 and orders[0].cod_amount == 250000
+
+
+@pytest.mark.asyncio
+async def test_retype_amount_of_zero_still_warns(test_db):
+    """Retyping 0 must not bypass the warning; nothing is saved."""
+    context = _ctx(test_db, _draft())
+    update, query = _query_update(f"ord:ze:{DRAFT_ID}")
+    await handle_order_callback(update, context)
+
+    msg_update = MagicMock(spec=Update)
+    msg_update.message = MagicMock(spec=Message)
+    msg_update.message.text = "0"
+    msg_update.message.reply_text = AsyncMock()
+
+    await handle_action_state_text(msg_update, context, context.user_data["action_state"])
+
+    body = msg_update.message.reply_text.call_args[1]["text"]
+    assert "ĐƠN NÀY THU 0 ĐỒNG" in body
+    flat = [
+        b.callback_data
+        for row in msg_update.message.reply_text.call_args[1]["reply_markup"].inline_keyboard
+        for b in row
+    ]
+    assert f"ord:zc:{DRAFT_ID}" in flat
+    assert DRAFT_ID in context.user_data["pending_orders"]
+    assert await list_orders_by_status(test_db, OrderStatus.CHO_LAM) == []
 
 
 @pytest.mark.asyncio

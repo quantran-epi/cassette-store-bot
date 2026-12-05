@@ -940,18 +940,23 @@ async def handle_action_state_text(
             return True
 
         context.user_data.pop("action_state", None)
-        pending_orders = context.user_data.get("pending_orders", {})
-        draft = pending_orders.pop(draft_id, None)
+        draft = context.user_data.get("pending_orders", {}).get(draft_id)
         if not draft:
             await update.message.reply_text("Thao tác hết hạn, bác vui lòng gửi lại tin nhắn nhé!")
             return True
 
+        # Only record the amount — the order is saved when the user confirms the
+        # preview. A new amount of 0 goes back through the 0-đồng warning.
         draft["cod_amount"] = amt
-        context.user_data.pop("active_draft_id", None)
+        from src.bot.handlers.ingest import render_preview_card
 
-        from src.bot.handlers.callbacks import persist_draft_order
-
-        await persist_draft_order(update, context, draft)
+        preview_text, reply_markup = render_preview_card(draft, draft.get("stats"))
+        shown = f"{amt:,} đ".replace(",", ".")
+        await update.message.reply_text(
+            text=f"💵 <b>TIỀN THU MỚI:</b> {shown}\n\n{preview_text}",
+            reply_markup=reply_markup,
+            parse_mode="HTML",
+        )
         return True
 
     if action == "await_tracking" and order_id and update.message and update.message.text:
