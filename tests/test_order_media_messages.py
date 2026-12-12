@@ -71,15 +71,16 @@ async def test_one_photo_sends_photo_with_card_as_caption():
 
 
 @pytest.mark.asyncio
-async def test_three_photos_send_album_with_caption_on_first_and_keyboard_below():
+async def test_three_photos_send_album_then_one_card_message_with_keyboard():
     bot = _bot()
+    bot.send_message.return_value = MagicMock(message_id=555)
     keyboard = MagicMock()
     await send_order_message(bot, 11, CARD, photo_file_ids=["f1", "f2", "f3"], reply_markup=keyboard)
     media = bot.send_media_group.call_args.kwargs["media"]
     assert [m.media for m in media] == ["f1", "f2", "f3"]
-    assert media[0].caption == CARD
-    assert [m.caption for m in media[1:]] == [None, None]
-    # Album cannot carry a keyboard: it follows as its own message.
+    # Album cannot carry a keyboard: exactly one card message follows it.
+    assert bot.send_message.await_count == 1
+    assert bot.send_message.call_args.kwargs["text"] == CARD
     assert bot.send_message.call_args.kwargs["reply_markup"] is keyboard
     bot.send_photo.assert_not_awaited()
 
@@ -99,7 +100,7 @@ async def test_album_drops_the_dead_photo_and_keeps_the_good_ones():
     """Order has 3 photos, photo #2 is dead: album retries with the other two + card."""
     bot = _bot()
 
-    async def _get_file(fid):
+    async def _get_file(fid, **_kw):
         if fid == "dead_2":
             raise BadRequest("Bad Request: invalid file_id")
         return MagicMock()
@@ -118,9 +119,30 @@ async def test_album_drops_the_dead_photo_and_keeps_the_good_ones():
 
     assert attempts[0] == ["good_1", "dead_2", "good_3"]
     assert attempts[-1] == ["good_1", "good_3"]
-    last_media = bot.send_media_group.call_args.kwargs["media"]
-    assert last_media[0].caption == CARD
-    bot.send_message.assert_not_awaited()  # the card never degraded to text
+    assert bot.send_message.call_args.kwargs["text"] == CARD
+    bot.send_message.assert_awaited_once()  # card sent once, never degraded further
+
+
+@pytest.mark.asyncio
+async def test_probing_dead_photos_is_time_bounded(monkeypatch):
+    """get_file must carry explicit timeouts so a slow gateway cannot stall the bot."""
+    seen = []
+
+    async def _get_file(fid, **kw):
+        seen.append(kw)
+        raise BadRequest("Bad Request: invalid file_id")
+
+    bot = _bot()
+    bot.get_file.side_effect = _get_file
+    bot.send_media_group.side_effect = BadRequest("wrong file identifier/HTTP URL specified")
+
+    await send_order_message(bot, 11, CARD, photo_file_ids=["a", "b"])
+
+    assert seen, "get_file was never probed"
+    for kw in seen:
+        assert kw["connect_timeout"] > 0
+        assert kw["read_timeout"] > 0
+    bot.send_message.assert_awaited_once()  # nothing usable -> back to text
 
 
 @pytest.mark.asyncio
@@ -243,6 +265,55 @@ async def test_not_modified_is_silent():
     await edit_or_send_order_card(query, bot, CARD, photo_file_ids=["f1"])
     bot.send_photo.assert_not_awaited()
     query.message.delete.assert_not_awaited()
+
+
+# --- album card companion: no album resend on status change -------------------
+
+
+@pytest.mark.asyncio
+async def test_status_change_on_an_album_card_edits_text_and_never_resends_the_album():
+    """Reproduces the spam bug: the card under an album is a text message."""
+    bot = _bot()
+    bot.send_message.return_value = MagicMock(message_id=555)
+
+    await send_order_message(bot, 11, CARD, photo_file_ids=["f1", "f2", "f3"])
+
+    # Operator taps a status; the callback's message is that text card.
+    query = MagicMock()
+    query.message = MagicMock(spec=Message, message_id=555, photo=None, chat_id=11)
+    query.edit_message_text = AsyncMock()
+    query.edit_message_caption = AsyncMock()
+
+    bot.send_media_group.reset_mock()
+    bot.send_message.reset_mock()
+
+    await edit_or_send_order_card(
+        query, bot, "CARD SAU KHI ĐỔI", photo_file_ids=["f1", "f2", "f3"]
+    )
+
+    query.edit_message_text.assert_awaited_once()
+    query.edit_message_caption.assert_not_awaited()
+    bot.send_media_group.assert_not_awaited()  # the album is not resent
+    bot.send_message.assert_not_awaited()  # no extra "bấm nút" spam
+
+
+@pytest.mark.asyncio
+async def test_album_companion_edit_falls_back_when_telegram_rejects():
+    bot = _bot()
+    bot.send_message.return_value = MagicMock(message_id=777)
+    await send_order_message(bot, 11, CARD, photo_file_ids=["f1", "f2"])
+
+    message = MagicMock(spec=Message, message_id=777, photo=None, chat_id=11)
+    message.delete = AsyncMock()
+    query = MagicMock()
+    query.message = message
+    query.edit_message_text = AsyncMock(side_effect=BadRequest("text too long"))
+    query.edit_message_caption = AsyncMock()
+    bot.send_message.reset_mock()
+
+    await edit_or_send_order_card(query, bot, CARD, photo_file_ids=["f1", "f2"])
+    # Replaced with a fresh card instead of leaving the old one stale.
+    assert bot.send_message.call_count >= 1
 
 
 # --- end to end through a handler --------------------------------------------

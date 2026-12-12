@@ -21,6 +21,20 @@ VN_TZ = ZoneInfo("Asia/Ho_Chi_Minh")
 # prefix or long notes can push it over and Telegram then rejects the whole send.
 CAPTION_LIMIT = 1024
 
+# Album cards: Telegram cannot put a keyboard on a media group, so the card with the
+# buttons goes in a message right under the album. This remembers those companion
+# messages (message_id -> album file_ids) so a status change edits the card in place
+# instead of resending the whole album.
+_ALBUM_COMPANIONS: dict[int, tuple[str, ...]] = {}
+_ALBUM_COMPANIONS_MAX = 2000
+
+def _remember_album_companion(message_id: int | None, photos: tuple[str, ...]) -> None:
+    if not message_id:
+        return
+    if len(_ALBUM_COMPANIONS) >= _ALBUM_COMPANIONS_MAX:
+        _ALBUM_COMPANIONS.pop(next(iter(_ALBUM_COMPANIONS)))
+    _ALBUM_COMPANIONS[message_id] = photos
+
 def fit_caption(text: str) -> str:
     """Clamp an HTML caption to Telegram's limit without cutting a tag in half."""
     if len(text) <= CAPTION_LIMIT:
@@ -65,22 +79,18 @@ async def send_order_message(
                     parse_mode=parse_mode,
                 )
                 return
-            # Album: Telegram only accepts a caption (and markup) on the first item.
-            media = [
-                InputMediaPhoto(
-                    media=fid, caption=caption if i == 0 else None, parse_mode=parse_mode
-                )
-                for i, fid in enumerate(payload)
-            ]
+            # Album: Telegram refuses a keyboard on media groups, and a caption there
+            # could not be refreshed in place later (we do not keep the album ids), so
+            # the card goes in one message right under the album. That message is the
+            # one callbacks edit, which keeps a status change from resending the album.
+            media = [InputMediaPhoto(media=fid) for fid in payload]
             await bot.send_media_group(chat_id=chat_id, media=media)
-            if reply_markup is not None:
-                # Media groups cannot carry a keyboard: send it right under the album.
-                await bot.send_message(
-                    chat_id=chat_id,
-                    text="📦 <i>Bấm nút bên dưới để mở đơn.</i>",
-                    reply_markup=reply_markup,
-                    parse_mode=parse_mode,
-                )
+            card_message = await bot.send_message(
+                chat_id=chat_id, text=caption, reply_markup=reply_markup, parse_mode=parse_mode
+            )
+            _remember_album_companion(
+                getattr(card_message, "message_id", None), tuple(payload)
+            )
             return
         except TelegramError as exc:
             # A dead file_id fails the whole album. Drop the offending photo and retry
@@ -124,7 +134,8 @@ async def _drop_dead_photos(bot: Bot, payload: tuple[str, ...]) -> tuple[str, ..
     try:
         for fid in payload:
             try:
-                await bot.get_file(fid)
+                # Hard timeout: a slow gateway must not stall the full album fallback.
+                await bot.get_file(fid, connect_timeout=3.0, read_timeout=5.0)
                 alive.append(fid)
             except TelegramError:
                 logger.warning("Dropping unusable order photo file_id")
@@ -195,6 +206,20 @@ async def edit_or_send_order_card(
     photos = [p for p in (photo_file_ids or []) if p]
     message = getattr(query, "message", None)
     is_media = _is_media_message(message)
+
+    # A card that belongs to an album is a plain text message sitting under the photos,
+    # so treat it as "has photos" and only rewrite its text with edit_message_text.
+    if not is_media and photos and _ALBUM_COMPANIONS.get(getattr(message, "message_id", None)):
+        try:
+            await query.edit_message_text(
+                text=text, reply_markup=reply_markup, parse_mode="HTML"
+            )
+            return
+        except BadRequest as exc:
+            if "not modified" in str(exc).lower():
+                return
+        except TelegramError as exc:
+            logger.warning("Card edit failed, replacing the message instead: %s", exc)
 
     if bool(photos) == is_media:
         try:
