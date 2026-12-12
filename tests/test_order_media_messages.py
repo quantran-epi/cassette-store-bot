@@ -248,13 +248,25 @@ async def test_status_change_edits_text_on_a_text_card():
 
 
 @pytest.mark.asyncio
-async def test_photo_added_later_replaces_text_card_with_photo_card():
+async def test_opening_a_detail_with_photos_replaces_the_list_message_with_a_photo_card():
     bot = _bot()
     old = _text_message()
     query = _query(old)
-    await edit_or_send_order_card(query, bot, CARD, photo_file_ids=["new_photo"])
+    await edit_or_send_order_card(
+        query, bot, CARD, photo_file_ids=["new_photo"], allow_album=True
+    )
     bot.send_photo.assert_awaited_once()
     old.delete.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_photo_added_while_refreshing_keeps_the_text_card():
+    """A refresh never turns the card into media, so no duplicate card is sent."""
+    bot = _bot()
+    query = _query(_text_message())
+    await edit_or_send_order_card(query, bot, CARD, photo_file_ids=["new_photo"])
+    query.edit_message_text.assert_awaited_once()
+    bot.send_photo.assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -295,6 +307,35 @@ async def test_status_change_on_an_album_card_edits_text_and_never_resends_the_a
     query.edit_message_caption.assert_not_awaited()
     bot.send_media_group.assert_not_awaited()  # the album is not resent
     bot.send_message.assert_not_awaited()  # no extra "bấm nút" spam
+
+
+@pytest.mark.asyncio
+async def test_spam_stays_fixed_after_a_bot_restart():
+    """Fresh process keeps no state at all: the old album card must still be editable.
+
+    This is the regression the in-memory registry hid: after a restart the companion
+    map was empty, so every status change resent the whole album.
+    """
+    import importlib
+
+    from src.services import notifications
+
+    importlib.reload(notifications)  # a brand-new process state
+
+    bot = _bot()
+    # A card message sent by the previous process: text, no media.
+    query = MagicMock()
+    query.message = MagicMock(spec=Message, message_id=999, photo=None, chat_id=11)
+    query.edit_message_text = AsyncMock()
+    query.edit_message_caption = AsyncMock()
+
+    await notifications.edit_or_send_order_card(
+        query, bot, "CARD MỚI", photo_file_ids=["f1", "f2", "f3"]
+    )
+
+    query.edit_message_text.assert_awaited_once()
+    bot.send_media_group.assert_not_awaited()
+    bot.send_message.assert_not_awaited()
 
 
 @pytest.mark.asyncio

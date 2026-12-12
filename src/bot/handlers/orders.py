@@ -287,6 +287,7 @@ async def handle_order_nav_callback(update: Update, context: ContextTypes.DEFAUL
                     card_text,
                     reply_markup=keyboard,
                     photo_file_ids=order.photo_file_ids,
+                    allow_album=True,
                 )
             except BadRequest as e:
                 if "Message is not modified" not in str(e):
@@ -387,6 +388,7 @@ async def handle_order_nav_callback(update: Update, context: ContextTypes.DEFAUL
                     card_text,
                     reply_markup=keyboard,
                     photo_file_ids=order.photo_file_ids,
+                    allow_album=True,
                 )
             except Exception as e:
                 logger.exception("Unexpected error showing order detail %d: %s", order_id, e)

@@ -21,20 +21,6 @@ VN_TZ = ZoneInfo("Asia/Ho_Chi_Minh")
 # prefix or long notes can push it over and Telegram then rejects the whole send.
 CAPTION_LIMIT = 1024
 
-# Album cards: Telegram cannot put a keyboard on a media group, so the card with the
-# buttons goes in a message right under the album. This remembers those companion
-# messages (message_id -> album file_ids) so a status change edits the card in place
-# instead of resending the whole album.
-_ALBUM_COMPANIONS: dict[int, tuple[str, ...]] = {}
-_ALBUM_COMPANIONS_MAX = 2000
-
-def _remember_album_companion(message_id: int | None, photos: tuple[str, ...]) -> None:
-    if not message_id:
-        return
-    if len(_ALBUM_COMPANIONS) >= _ALBUM_COMPANIONS_MAX:
-        _ALBUM_COMPANIONS.pop(next(iter(_ALBUM_COMPANIONS)))
-    _ALBUM_COMPANIONS[message_id] = photos
-
 def fit_caption(text: str) -> str:
     """Clamp an HTML caption to Telegram's limit without cutting a tag in half."""
     if len(text) <= CAPTION_LIMIT:
@@ -85,11 +71,10 @@ async def send_order_message(
             # one callbacks edit, which keeps a status change from resending the album.
             media = [InputMediaPhoto(media=fid) for fid in payload]
             await bot.send_media_group(chat_id=chat_id, media=media)
-            card_message = await bot.send_message(
+            # Card + buttons as their own message: a media group cannot carry a keyboard,
+            # and this text message is what later refreshes edit in place.
+            await bot.send_message(
                 chat_id=chat_id, text=caption, reply_markup=reply_markup, parse_mode=parse_mode
-            )
-            _remember_album_companion(
-                getattr(card_message, "message_id", None), tuple(payload)
             )
             return
         except TelegramError as exc:
@@ -195,11 +180,14 @@ async def edit_or_send_order_card(
     text: str,
     reply_markup: InlineKeyboardMarkup | None = None,
     photo_file_ids: Iterable[str] | None = None,
+    allow_album: bool = False,
 ) -> None:
     """Refresh a card in place: caption for photo cards, text for text cards.
 
-    Telegram cannot turn a photo message into a text one (or back), so when the message
-    kind changes the new card is sent first and the old message deleted afterwards.
+    A message that is not media is never replaced by an album unless ``allow_album``
+    (the card is being opened fresh, not refreshed): the text message the user is
+    looking at is the card, and resending the album on every refresh is spam. This
+    holds without any in-memory state, so a restart cannot bring the spam back.
     """
     from telegram.error import BadRequest
 
@@ -207,9 +195,21 @@ async def edit_or_send_order_card(
     message = getattr(query, "message", None)
     is_media = _is_media_message(message)
 
-    # A card that belongs to an album is a plain text message sitting under the photos,
-    # so treat it as "has photos" and only rewrite its text with edit_message_text.
-    if not is_media and photos and _ALBUM_COMPANIONS.get(getattr(message, "message_id", None)):
+    if is_media:
+        try:
+            await query.edit_message_caption(
+                caption=fit_caption(text), reply_markup=reply_markup, parse_mode="HTML"
+            )
+            return
+        except BadRequest as exc:
+            if "not modified" in str(exc).lower():
+                return
+        except TelegramError as exc:
+            logger.warning("Card edit failed, replacing the message instead: %s", exc)
+    elif not (allow_album and photos):
+        # Text card (album companion, notification, or plain detail): edit in place.
+        # Never replaced by an album here — that is what made every status change
+        # resend the photos, and it stayed fixed only because of in-memory state.
         try:
             await query.edit_message_text(
                 text=text, reply_markup=reply_markup, parse_mode="HTML"
@@ -220,25 +220,14 @@ async def edit_or_send_order_card(
                 return
         except TelegramError as exc:
             logger.warning("Card edit failed, replacing the message instead: %s", exc)
+        await send_order_message(
+            bot, getattr(message, "chat_id", None), text, reply_markup=reply_markup
+        )
+        return
 
-    if bool(photos) == is_media:
-        try:
-            if is_media:
-                await query.edit_message_caption(
-                    caption=fit_caption(text), reply_markup=reply_markup, parse_mode="HTML"
-                )
-            else:
-                await query.edit_message_text(
-                    text=text, reply_markup=reply_markup, parse_mode="HTML"
-                )
-            return
-        except BadRequest as exc:
-            if "not modified" in str(exc).lower():
-                return
-        except TelegramError as exc:
-            logger.warning("Card edit failed, replacing the message instead: %s", exc)
-
-    chat_id = getattr(message, "chat_id", None) or getattr(query.message, "chat_id", None)
+    # Opening the card fresh and the caller wants pictures: send album + card, drop the
+    # message it replaced (Telegram cannot convert text into media in place).
+    chat_id = getattr(message, "chat_id", None)
     await send_order_message(bot, chat_id, text, photo_file_ids=photos, reply_markup=reply_markup)
     if message is not None:
         try:
