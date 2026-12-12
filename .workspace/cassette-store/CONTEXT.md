@@ -2,13 +2,12 @@
 
 **Đọc file này trước khi làm bất cứ gì.** Đây là context chính thức, không phải lịch sử chat.
 
-## Trạng thái (2026-12-12 21:10) — ảnh kèm tin nhắn đơn ĐÃ LIVE
+## Trạng thái (2026-12-12 21:16) — ảnh kèm tin nhắn đơn ĐÃ LIVE
 
-- Yêu cầu sếp chốt lúc 08:15 đã **code xong, push, restart**. Chuỗi commit:
-  `3803018` (gửi ảnh) → `1932520` (giữ ảnh tốt khi 1 file_id chết) → `ed71f4c` (chống spam
-  album + timeout). `HEAD` = `origin/main`.
-- Bot hiện tại **pid 3144**, `Application started` **2026-12-12 21:10:31** (restart 3 lần:
-  2055 → 92466 → 97092 → 3144, mỗi lần SIGTERM sạch). Sau restart: getUpdates 200 OK, 0 ERROR.
+- Chuỗi commit: `3803018` (gửi ảnh) → `1932520` (giữ ảnh tốt) → `ed71f4c` (chống spam)
+  → `225beeb` (chống spam **bền qua restart**). `HEAD` = `origin/main`.
+- Bot hiện tại **pid 6422**, `Application started` **2026-12-12 21:16:08** (restart 4 lần:
+  2055 → 92466 → 97092 → 3144 → 6422, mỗi lần SIGTERM sạch). getUpdates 200 OK, 0 ERROR.
 - Watcher vẫn sống suốt, pid **88898**, offset `46316405 12258` = EOF. Restart bot **không**
   làm chết watcher.
 - Trong ngày (08:13, 15:00) thêm 2 `Unhandled exception` — `Bad Gateway` (Telegram) và
@@ -29,12 +28,14 @@ chết, bỏ nó, gửi lại album còn ảnh tốt + card; chỉ khi **không 
 fallback chữ. `get_file` **có timeout cứng** (`connect_timeout=3.0, read_timeout=5.0`) — gateway
 chậm không treo bot.
 
-**Chống spam album (`ed71f4c`):** album không mang được keyboard, nên card + nút phải là 1 tin
-chữ riêng ngay dưới. Bug cũ: `edit_or_send_order_card` thấy `query.message` là tin chữ trong khi
-đơn "có ảnh" → coi là đổi loại → **gửi lại cả album + một tin "bấm nút"** mỗi lần đổi trạng thái.
-Sửa: album không caption, card chữ + keyboard ngay dưới, `message_id` của tin card lưu vào
-`_ALBUM_COMPANIONS` (dict RAM, tối đa 2000 mục) → đổi trạng thái chỉ `edit_message_text`, **không
-gửi lại album**. Có test hồi quy tái hiện đúng ca này.
+**Chống spam album (`ed71f4c` → `225beeb`):** album không mang được keyboard, nên card + nút là
+1 tin chữ riêng ngay dưới. Bug cũ: `edit_or_send_order_card` thấy `query.message` là tin chữ
+trong khi đơn "có ảnh" → coi là đổi loại → **gửi lại cả album + tin "bấm nút"** mỗi lần đổi
+trạng thái. `ed71f4c` sửa bằng dict RAM `_ALBUM_COMPANIONS` — **sai**: restart bot là dict rỗng,
+bug quay lại (peer bắt được). `225beeb` bỏ hẳn state: **tin không phải media thì luôn
+`edit_message_text` tại chỗ**, không bao giờ thay bằng album; album chỉ gửi khi *mở card mới*
+(`allow_album=True` ở `ord_v` / `ord_vls`). Không còn gì để mất khi restart. Có test
+`test_spam_stays_fixed_after_a_bot_restart` (reload module) chặn tái diễn.
 
 - `src/services/notifications.py` — `send_order_message()` (0 ảnh → `send_message`; 1 ảnh →
   `send_photo` + caption; ≥2 → `send_media_group` + **1 tin card chữ có keyboard ngay dưới**),
@@ -46,11 +47,12 @@ gửi lại album**. Có test hồi quy tái hiện đúng ca này.
 - `src/bot/handlers/order_actions.py` — 3 màn chi tiết dùng helper; 3 broadcast (đóng gói,
   tạo vận đơn, giao) truyền `photo_file_ids`.
 - `src/bot/handlers/callbacks.py` — broadcast đơn mới truyền `photo_file_ids`.
-- `tests/test_order_media_messages.py` — 19 test: 0/1/3 ảnh, file_id hỏng → bỏ đúng ảnh hỏng
+- `tests/test_order_media_messages.py` — 21 test: 0/1/3 ảnh, file_id hỏng → bỏ đúng ảnh hỏng
   rồi gửi lại, toàn bộ ảnh hỏng → fallback text, probe có timeout, caption >1024, cắt thẻ giữa
   chừng, `edit_message_caption` khi đổi trạng thái, **album không bị gửi lại khi đổi trạng thái**,
-  thêm ảnh sau → thay tin, "not modified" im lặng, và 1 test chạy thật `ord_st:<id>:DA_DONG_GOI`.
-- Verify: `pytest tests -q` → **765 passed**; ruff sạch; gửi thật 1 album 2 ảnh qua bot thật → OK.
+  **spam vẫn im sau restart (reload module)**, `allow_album` khi mở card mới, "not modified"
+  im lặng, và 1 test chạy thật `ord_st:<id>:DA_DONG_GOI`.
+- Verify: `pytest tests -q` → **767 passed**; ruff sạch; gửi thật 1 album 2 ảnh qua bot thật → OK.
 - DB prod: 32/872 đơn có ảnh → phần lớn đơn không ảnh vẫn đi đường text như cũ.
 - Chưa test end-to-end qua Telegram thật (cần 1 đơn có ảnh do người thật gửi).
 
