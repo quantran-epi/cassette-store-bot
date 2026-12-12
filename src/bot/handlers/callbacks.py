@@ -367,6 +367,7 @@ async def persist_draft_order(
                 b_msg,
                 reply_markup=build_order_view_button(order_id),
                 exclude_user_id=creator_id,
+                photo_file_ids=new_order.photo_file_ids,
             ),
         )
 

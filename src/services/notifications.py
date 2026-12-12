@@ -6,7 +6,7 @@ from typing import Any
 from zoneinfo import ZoneInfo
 
 import aiosqlite
-from telegram import Bot, InlineKeyboardButton, InlineKeyboardMarkup
+from telegram import Bot, InlineKeyboardButton, InlineKeyboardMarkup, InputMediaPhoto
 from telegram.error import TelegramError
 
 from src.bot.keyboards import DIVIDER
@@ -16,6 +16,77 @@ from src.models.order import Order
 logger = logging.getLogger(__name__)
 
 VN_TZ = ZoneInfo("Asia/Ho_Chi_Minh")
+
+# Telegram caption limit. The order card is 580-750 chars, so it fits, but a status
+# prefix or long notes can push it over and Telegram then rejects the whole send.
+CAPTION_LIMIT = 1024
+
+def fit_caption(text: str) -> str:
+    """Clamp an HTML caption to Telegram's limit without cutting a tag in half."""
+    if len(text) <= CAPTION_LIMIT:
+        return text
+    cut = text[: CAPTION_LIMIT - 1]
+    # Drop a dangling tag fragment such as "<b" so the HTML parse does not fail.
+    lt = cut.rfind("<")
+    if lt > cut.rfind(">"):
+        cut = cut[:lt]
+    return cut.rstrip() + "…"
+
+async def send_order_message(
+    bot: Bot,
+    chat_id: int,
+    text: str,
+    photo_file_ids: Iterable[str] | None = None,
+    reply_markup: InlineKeyboardMarkup | None = None,
+    parse_mode: str = "HTML",
+) -> None:
+    """Send an order card as chat-with-pictures: album + caption, photo + caption, or text.
+
+    Falls back to a plain text message whenever Telegram rejects the media, so a broken
+    file_id can never swallow an order notification.
+    """
+    photos = [p for p in (photo_file_ids or []) if p]
+    if not photos:
+        await bot.send_message(
+            chat_id=chat_id, text=text, reply_markup=reply_markup, parse_mode=parse_mode
+        )
+        return
+
+    caption = fit_caption(text)
+    try:
+        if len(photos) == 1:
+            await bot.send_photo(
+                chat_id=chat_id,
+                photo=photos[0],
+                caption=caption,
+                reply_markup=reply_markup,
+                parse_mode=parse_mode,
+            )
+            return
+        # Album: Telegram only accepts a caption (and markup) on the first item.
+        media = [
+            InputMediaPhoto(media=fid, caption=caption if i == 0 else None, parse_mode=parse_mode)
+            for i, fid in enumerate(photos[:10])
+        ]
+        await bot.send_media_group(chat_id=chat_id, media=media)
+        if reply_markup is not None:
+            # Media groups cannot carry a keyboard: send it right under the album.
+            await bot.send_message(
+                chat_id=chat_id,
+                text="📦 <i>Bấm nút bên dưới để mở đơn.</i>",
+                reply_markup=reply_markup,
+                parse_mode=parse_mode,
+            )
+    except TelegramError as exc:
+        logger.warning(
+            "Order media send failed for chat %s (%d photos), falling back to text: %s",
+            chat_id,
+            len(photos),
+            exc,
+        )
+        await bot.send_message(
+            chat_id=chat_id, text=text, reply_markup=reply_markup, parse_mode=parse_mode
+        )
 
 
 def _format_time_vn(val: Any, is_utc: bool = False) -> str:
@@ -58,6 +129,55 @@ def build_order_view_button(order_id: int) -> InlineKeyboardMarkup:
     )
 
 
+def _is_media_message(message: Any) -> bool:
+    """True only for a real Telegram photo message (tests use MagicMocks, not tuples)."""
+    photos = getattr(message, "photo", None)
+    return isinstance(photos, (list, tuple)) and len(photos) > 0
+
+async def edit_or_send_order_card(
+    query: Any,
+    bot: Bot,
+    text: str,
+    reply_markup: InlineKeyboardMarkup | None = None,
+    photo_file_ids: Iterable[str] | None = None,
+) -> None:
+    """Refresh a card in place: caption for photo cards, text for text cards.
+
+    Telegram cannot turn a photo message into a text one (or back), so when the message
+    kind changes the new card is sent first and the old message deleted afterwards.
+    """
+    from telegram.error import BadRequest
+
+    photos = [p for p in (photo_file_ids or []) if p]
+    message = getattr(query, "message", None)
+    is_media = _is_media_message(message)
+
+    if bool(photos) == is_media:
+        try:
+            if is_media:
+                await query.edit_message_caption(
+                    caption=fit_caption(text), reply_markup=reply_markup, parse_mode="HTML"
+                )
+            else:
+                await query.edit_message_text(
+                    text=text, reply_markup=reply_markup, parse_mode="HTML"
+                )
+            return
+        except BadRequest as exc:
+            if "not modified" in str(exc).lower():
+                return
+        except TelegramError as exc:
+            logger.warning("Card edit failed, replacing the message instead: %s", exc)
+
+    chat_id = getattr(message, "chat_id", None) or getattr(query.message, "chat_id", None)
+    await send_order_message(bot, chat_id, text, photo_file_ids=photos, reply_markup=reply_markup)
+    if message is not None:
+        try:
+            await message.delete()
+        except Exception as exc:  # already gone / too old: harmless
+            logger.debug("Could not delete replaced card message: %s", exc)
+
+
 async def broadcast_to_whitelist(
     bot: Bot,
     whitelist_ids: Iterable[int],
@@ -66,10 +186,12 @@ async def broadcast_to_whitelist(
     exclude_user_id: int | None = None,
     parse_mode: str = "HTML",
     message_effect_id: str | None = None,
+    photo_file_ids: Iterable[str] | None = None,
 ) -> int:
     """Broadcast a notification message to whitelisted users, excluding performer.
 
-    Returns the count of successfully sent messages.
+    With ``photo_file_ids`` the message goes out as a photo/album carrying the text as
+    caption (chat-with-pictures). Returns the count of successfully sent messages.
     """
     sent_count = 0
     unique_ids = set(whitelist_ids)
@@ -77,6 +199,17 @@ async def broadcast_to_whitelist(
         if exclude_user_id is not None and uid == exclude_user_id:
             continue
         try:
+            if photo_file_ids:
+                await send_order_message(
+                    bot,
+                    uid,
+                    text,
+                    photo_file_ids=photo_file_ids,
+                    reply_markup=reply_markup,
+                    parse_mode=parse_mode,
+                )
+                sent_count += 1
+                continue
             kwargs: dict[str, Any] = {
                 "chat_id": uid,
                 "text": text,
@@ -223,6 +356,7 @@ async def broadcast_order_delivered_notification(
             format_order_delivered_broadcast(order),
             reply_markup=build_order_view_button(order.id),
             exclude_user_id=exclude_user_id,
+            photo_file_ids=order.photo_file_ids,
         )
     return sent_count
 

@@ -30,6 +30,7 @@ from src.db.orders import (
 )
 from src.db.reminders import get_reminders_by_order_id
 from src.models.order import OrderStatus
+from src.services.notifications import edit_or_send_order_card, send_order_message
 
 logger = logging.getLogger(__name__)
 
@@ -280,10 +281,12 @@ async def handle_order_nav_callback(update: Update, context: ContextTypes.DEFAUL
                 has_reminder=bool(reminders),
             )
             try:
-                await query.edit_message_text(
-                    text=card_text,
+                await edit_or_send_order_card(
+                    query,
+                    context.bot,
+                    card_text,
                     reply_markup=keyboard,
-                    parse_mode="HTML",
+                    photo_file_ids=order.photo_file_ids,
                 )
             except BadRequest as e:
                 if "Message is not modified" not in str(e):
@@ -378,25 +381,20 @@ async def handle_order_nav_callback(update: Update, context: ContextTypes.DEFAUL
             )
 
             try:
-                await query.edit_message_text(
-                    text=card_text,
+                await edit_or_send_order_card(
+                    query,
+                    context.bot,
+                    card_text,
                     reply_markup=keyboard,
-                    parse_mode="HTML",
+                    photo_file_ids=order.photo_file_ids,
                 )
-            except BadRequest as e:
-                if "Message is not modified" not in str(e):
-                    logger.error("Failed to edit message for order detail %d: %s", order_id, e)
-                    # Fallback: if edit fails (e.g. caption/media mismatch or Telegram formatting glitch), send fresh message
-                    await query.message.reply_text(
-                        text=card_text,
-                        reply_markup=keyboard,
-                        parse_mode="HTML",
-                    )
             except Exception as e:
                 logger.exception("Unexpected error showing order detail %d: %s", order_id, e)
-                await query.message.reply_text(
-                    text=card_text,
+                await send_order_message(
+                    context.bot,
+                    update.effective_chat.id if update.effective_chat else query.message.chat_id,
+                    card_text,
+                    photo_file_ids=order.photo_file_ids,
                     reply_markup=keyboard,
-                    parse_mode="HTML",
                 )
             return

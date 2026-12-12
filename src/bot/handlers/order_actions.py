@@ -33,6 +33,7 @@ from src.db.orders import (
     update_order_tracking,
 )
 from src.models.order import OrderStatus
+from src.services.notifications import edit_or_send_order_card
 
 logger = logging.getLogger(__name__)
 
@@ -174,10 +175,12 @@ async def handle_order_status_callback(update: Update, context: ContextTypes.DEF
                 order, date_str=today_str, page=1, has_reminder=bool(reminders)
             )
             try:
-                await query.edit_message_text(
-                    text=card_text,
+                await edit_or_send_order_card(
+                    query,
+                    context.bot,
+                    card_text,
                     reply_markup=keyboard,
-                    parse_mode="HTML",
+                    photo_file_ids=order.photo_file_ids,
                 )
             except BadRequest as e:
                 if "Message is not modified" not in str(e):
@@ -314,6 +317,7 @@ async def handle_order_status_callback(update: Update, context: ContextTypes.DEF
                     b_msg,
                     reply_markup=order_view_btn,
                     exclude_user_id=op_uid,
+                    photo_file_ids=updated_order.photo_file_ids,
                 )
 
             if target_status == OrderStatus.DA_GIAO:
@@ -365,10 +369,12 @@ async def handle_order_status_callback(update: Update, context: ContextTypes.DEF
                 show_back=bool(back_cb),
             )
             try:
-                await query.edit_message_text(
-                    text=card_text,
+                await edit_or_send_order_card(
+                    query,
+                    context.bot,
+                    card_text,
                     reply_markup=keyboard,
-                    parse_mode="HTML",
+                    photo_file_ids=updated_order.photo_file_ids,
                 )
             except BadRequest as e:
                 if "Message is not modified" not in str(e):
@@ -845,10 +851,12 @@ async def handle_order_action_callback(update: Update, context: ContextTypes.DEF
                 show_back=bool(back_cb),
             )
             try:
-                await query.edit_message_text(
-                    text=card_text,
+                await edit_or_send_order_card(
+                    query,
+                    context.bot,
+                    card_text,
                     reply_markup=keyboard,
-                    parse_mode="HTML",
+                    photo_file_ids=order.photo_file_ids,
                 )
             except BadRequest as e:
                 if "Message is not modified" not in str(e):
@@ -1003,6 +1011,7 @@ async def handle_action_state_text(
                         ),
                         reply_markup=build_order_view_button(order.id) if order.id else None,
                         exclude_user_id=user.id if user else None,
+                        photo_file_ids=order.photo_file_ids,
                     )
                 escaped_code = html.escape(tracking_code)
                 card_text = (

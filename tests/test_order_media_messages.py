@@ -1,0 +1,247 @@
+"""Order notifications/detail cards must go out as picture messages when the order has photos."""
+
+from unittest.mock import AsyncMock, MagicMock
+
+import pytest
+from telegram import Chat, Message, Update, User
+from telegram.error import BadRequest, TelegramError
+
+from src.bot.handlers.order_actions import handle_order_status_callback
+from src.db.orders import create_order, get_order_by_id
+from src.models.order import Order, OrderStatus
+from src.services.notifications import (
+    CAPTION_LIMIT,
+    broadcast_to_whitelist,
+    edit_or_send_order_card,
+    fit_caption,
+    format_order_created_broadcast,
+    send_order_message,
+)
+
+CARD = "<b>CHI TIẾT ĐƠN HÀNG #7</b>\n👤 KHÁCH: Bà Lan"
+
+
+def _bot() -> MagicMock:
+    bot = MagicMock()
+    bot.send_message = AsyncMock()
+    bot.send_photo = AsyncMock()
+    bot.send_media_group = AsyncMock()
+    return bot
+
+
+def _order(**overrides) -> Order:
+    defaults = dict(
+        id=7,
+        customer_name="Bà Lan",
+        customer_phone="0912345678",
+        shipping_address="12 Huế",
+        items_text="2 băng Tuấn Vũ",
+        total_amount=350000,
+        cod_amount=350000,
+        status=OrderStatus.DA_DONG_GOI,
+    )
+    defaults.update(overrides)
+    return Order(**defaults)
+
+
+# --- send_order_message -------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_zero_photos_sends_plain_text():
+    bot = _bot()
+    await send_order_message(bot, 11, CARD, photo_file_ids=[])
+    bot.send_message.assert_awaited_once()
+    assert bot.send_message.call_args.kwargs["text"] == CARD
+    bot.send_photo.assert_not_awaited()
+    bot.send_media_group.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_one_photo_sends_photo_with_card_as_caption():
+    bot = _bot()
+    keyboard = MagicMock()
+    await send_order_message(bot, 11, CARD, photo_file_ids=["f1"], reply_markup=keyboard)
+    kwargs = bot.send_photo.call_args.kwargs
+    assert kwargs["photo"] == "f1"
+    assert kwargs["caption"] == CARD
+    assert kwargs["reply_markup"] is keyboard
+    bot.send_message.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_three_photos_send_album_with_caption_on_first_and_keyboard_below():
+    bot = _bot()
+    keyboard = MagicMock()
+    await send_order_message(bot, 11, CARD, photo_file_ids=["f1", "f2", "f3"], reply_markup=keyboard)
+    media = bot.send_media_group.call_args.kwargs["media"]
+    assert [m.media for m in media] == ["f1", "f2", "f3"]
+    assert media[0].caption == CARD
+    assert [m.caption for m in media[1:]] == [None, None]
+    # Album cannot carry a keyboard: it follows as its own message.
+    assert bot.send_message.call_args.kwargs["reply_markup"] is keyboard
+    bot.send_photo.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_broken_file_id_falls_back_to_text_message():
+    bot = _bot()
+    bot.send_media_group.side_effect = BadRequest("wrong file identifier/HTTP URL specified")
+    await send_order_message(bot, 11, CARD, photo_file_ids=["dead1", "dead2"])
+    bot.send_message.assert_awaited_once()
+    assert bot.send_message.call_args.kwargs["text"] == CARD
+
+
+@pytest.mark.asyncio
+async def test_network_error_on_photo_also_falls_back():
+    bot = _bot()
+    bot.send_photo.side_effect = TelegramError("timed out")
+    await send_order_message(bot, 11, CARD, photo_file_ids=["f1"])
+    bot.send_message.assert_awaited_once()
+
+
+def test_long_caption_is_clamped_and_keeps_markup_parseable():
+    text = "<b>" + "x" * 2000 + "</b>"
+    fitted = fit_caption(text)
+    assert len(fitted) <= CAPTION_LIMIT
+    assert fitted.endswith("…")
+
+
+def test_caption_cut_never_leaves_half_a_tag():
+    text = "a" * 1020 + "<b>bold</b>"
+    fitted = fit_caption(text)
+    assert "<" not in fitted[fitted.rfind("…") - 1 :].replace("…", "")
+    assert not fitted.rstrip("…").endswith("<")
+
+
+# --- broadcast ----------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_broadcast_uses_photos_when_order_has_them():
+    bot = _bot()
+    text = format_order_created_broadcast(_order())
+    sent = await broadcast_to_whitelist(bot, {1}, text, photo_file_ids=["f1"])
+    assert sent == 1
+    assert bot.send_photo.call_args.kwargs["photo"] == "f1"
+    assert bot.send_photo.call_args.kwargs["caption"] == text
+
+
+@pytest.mark.asyncio
+async def test_broadcast_without_photos_stays_text():
+    bot = _bot()
+    await broadcast_to_whitelist(bot, {1}, CARD)
+    bot.send_message.assert_awaited_once()
+    bot.send_photo.assert_not_awaited()
+
+
+# --- edit_or_send_order_card --------------------------------------------------
+
+
+def _query(message: MagicMock) -> MagicMock:
+    query = MagicMock()
+    query.message = message
+    query.edit_message_text = AsyncMock()
+    query.edit_message_caption = AsyncMock()
+    return query
+
+
+def _text_message() -> MagicMock:
+    message = MagicMock(spec=Message)
+    message.photo = None
+    message.chat_id = 11
+    message.delete = AsyncMock()
+    return message
+
+
+def _photo_message() -> MagicMock:
+    message = MagicMock(spec=Message)
+    message.photo = ("small", "large")
+    message.chat_id = 11
+    message.delete = AsyncMock()
+    return message
+
+
+@pytest.mark.asyncio
+async def test_status_change_edits_caption_on_a_photo_card():
+    bot = _bot()
+    query = _query(_photo_message())
+    await edit_or_send_order_card(query, bot, CARD, photo_file_ids=["f1"])
+    query.edit_message_caption.assert_awaited_once()
+    assert query.edit_message_caption.call_args.kwargs["caption"] == CARD
+    query.edit_message_text.assert_not_awaited()
+    bot.send_photo.assert_not_awaited()  # no duplicate photo message
+
+
+@pytest.mark.asyncio
+async def test_status_change_edits_text_on_a_text_card():
+    bot = _bot()
+    query = _query(_text_message())
+    await edit_or_send_order_card(query, bot, CARD)
+    query.edit_message_text.assert_awaited_once()
+    query.edit_message_caption.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_photo_added_later_replaces_text_card_with_photo_card():
+    bot = _bot()
+    old = _text_message()
+    query = _query(old)
+    await edit_or_send_order_card(query, bot, CARD, photo_file_ids=["new_photo"])
+    bot.send_photo.assert_awaited_once()
+    old.delete.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_not_modified_is_silent():
+    bot = _bot()
+    query = _query(_photo_message())
+    query.edit_message_caption.side_effect = BadRequest("Message is not modified")
+    await edit_or_send_order_card(query, bot, CARD, photo_file_ids=["f1"])
+    bot.send_photo.assert_not_awaited()
+    query.message.delete.assert_not_awaited()
+
+
+# --- end to end through a handler --------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_packing_an_order_with_photos_broadcasts_a_photo_card(test_db, monkeypatch):
+    oid = await create_order(
+        test_db,
+        _order(status=OrderStatus.CHO_LAM, photo_file_ids=["pack_photo"]),
+    )
+
+    user = User(id=500, first_name="Chị Hà", is_bot=False)
+
+    query = MagicMock()
+    query.answer = AsyncMock()
+    query.data = f"ord_st:{oid}:DA_DONG_GOI"
+    query.message = _photo_message()
+    query.edit_message_caption = AsyncMock()
+    query.from_user = user
+
+    update = MagicMock(spec=Update)
+    update.callback_query = query
+    update.effective_user = user
+    update.effective_chat = MagicMock(spec=Chat)
+    update.effective_chat.id = 11
+
+    context = MagicMock()
+    bot_data = {
+        "db": test_db,
+        "whitelist_user_ids": {900},
+        "admin_roles": {},
+    }
+    context.bot_data = bot_data
+    context.application.bot_data = bot_data
+    context.user_data = {}
+    context.bot = _bot()
+
+    await handle_order_status_callback(update, context)
+
+    assert (await get_order_by_id(test_db, oid)).status == OrderStatus.DA_DONG_GOI
+    # The group notification carried the order's photo.
+    assert context.bot.send_photo.call_args.kwargs["photo"] == "pack_photo"
+    # The card the operator is looking at was refreshed in place, not resent.
+    query.edit_message_caption.assert_awaited_once()

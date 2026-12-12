@@ -2,12 +2,201 @@
 
 **Đọc file này trước khi làm bất cứ gì.** Đây là context chính thức, không phải lịch sử chat.
 
-## Trạng thái (2026-12-05 00:05)
+## Trạng thái (2026-12-12 08:15) — kiểm tra định kỳ
+
+- Bot **sống**, không restart: pid **2055**, `Application started` **2026-12-11 19:01:32**
+  (cùng tiến trình từ hôm qua). getUpdates 200 OK 10s, heartbeat + `check_due_reminders` +
+  `error_storm_watch` + `llm_model_healthcheck` chạy đúng.
+- Từ lúc restart: **5 dòng ERROR**, trong đó 3 `Unhandled exception` (19:26:42, 01:48:33,
+  01:51:40 ngày 12-12) — tất cả `httpx.ConnectError` / `httpx.ReadError` →
+  `_is_transient_error` lọc thành WARNING, **0 incident mới**. 2 dòng ERROR còn lại là
+  failover LLM (xem dưới).
+- 01:12:39 `llm_model_healthcheck` thấy `ocg/deepseek-v4.1-flash` timeout → failover
+  `ocg/deepseek-v4.1-flash -> cc-high` trong RAM. Từ đó healthcheck sạch, không lỗi lại.
+- Watcher: không có lock đầu phiên (chết cùng lúc nào đó sau 2026-12-11 19:05) → dựng lại:
+  background task **`bypzxxfyv`**, pid **88898**, lock `/tmp/cassette-incident.offset.lock`
+  (pid 88898), offset `46316405 12258` = EOF khớp `stat`. Bash watcher, **không dùng Monitor**
+  (luật sếp).
+- `logs/incidents.jsonl`: **14 dòng, 7 unresolved** (y nguyên lịch sử 2026-12-03→12-06),
+  0 dòng mới. 0 `network_degraded`.
+- Watchdog `bots-watchdog.sh` sống: pid 9974.
+- Git: `HEAD` = `origin/main` @ **`1c454f9`**; working tree chỉ `.workspace/CONTEXT.md`.
+
+### YÊU CẦU SẾP 2026-12-12 — ảnh kèm tin nhắn đơn (chờ sếp chốt, CHƯA code)
+
+Sếp: "các thông báo đơn, hoặc chi tiết đơn, phải hiển thị hình ảnh kèm tin nhắn, giống như
+nhắn tin kèm ảnh vậy".
+
+Hiện trạng đo trong code: **toàn bộ là text**, chưa có ảnh kèm ở đâu:
+- `render_order_detail_card` (`src/bot/keyboards.py:142`) trả chuỗi HTML, chỉ có dòng
+  `📷 ẢNH ĐÍNH KÈM: N ảnh`; ảnh thật phải bấm nút `ord_act:view_photo` →
+  `send_photo`/`send_media_group` riêng (`src/bot/handlers/order_actions.py:462-500`).
+- Thông báo đơn mới / đóng gói / tạo vận đơn / đã giao: `src/services/notifications.py`
+  `format_*_broadcast`, gửi bằng `bot.send_message` (text-only).
+- Card preview lúc nhập đơn (`ingest.py:85`) cũng text-only.
+- Ảnh **đã có dữ liệu**: `orders.photo_file_ids` (JSON list Telegram file_id) — khách gửi ảnh
+  kèm caption (`ingest.py:690+`) hoặc nhân viên bấm `ord_act:add_photo` (`order_actions.py:1113`).
+  Không có bảng sản phẩm / ảnh bìa băng nào; `assets/` chỉ có `bot_avatar.png`.
+
+Giới hạn Telegram đã đo: 1 ảnh/tin; caption ≤ 1024 ký tự; card detail đo thực 581 ký tự
+(744 ký tự khi có notes + reminder + 8 ảnh) → vừa, nhưng prefix "ĐÃ CẬP NHẬT THÀNH CÔNG"
+(`callbacks.py:635`) có thể đẩy vượt → cần cắt an toàn. `edit_message_caption` cho phép đổi
+chữ của tin ảnh khi trạng thái đổi, không gửi lại ảnh.
+
+Kế hoạch đề xuất (chưa làm): helper `send_order_card(bot, chat_id, order, text, keyboard)`
+→ có `photo_file_ids` thì `send_photo(photo=ảnh đại diện, caption=text)`, không có thì
+`send_message`; đổi trạng thái thì `edit_message_caption`. Sửa ~8 chỗ gọi + broadcast.
+**Chặn:** cần sếp chốt (a) ảnh nào — ảnh khách gửi hay ảnh sản phẩm bìa băng (cái sau
+KHÔNG có trong hệ thống, là giai đoạn 2), (b) ảnh đại diện khi nhiều ảnh, (c) đơn không ảnh
+có dùng ảnh mặc định không, (d) broadcast có kèm ảnh không.
+
+### LỖI MỚI tìm ra 2026-12-12 (chưa sửa, chờ sếp duyệt)
+
+**Failover model chỉ đổi trong RAM, không ghi DB.**
+`failover_active_model()` (`src/services/llm_probe.py:72`) lấy `db = bot_data.get("db")`,
+fallback `app_context.db`; nhưng runtime `main.py` gọi `build_application(settings)` với
+`db=None` → cả hai đều `None` → khối `set_setting(db, "active_model_id", ...)` bị bỏ qua
+im lặng. Bằng chứng: log 01:12:40 `LLM_FAILOVER_APPLIED: ocg/deepseek-v4.1-flash -> cc-high`
+nhưng `system_settings.active_model_id` vẫn = `ocg/deepseek-v4.1-flash`, `updated_at`
+= 2026-12-02.
+
+Hệ quả: sau mỗi lần restart bot lại bật lên bằng model chết; `llm_model_healthcheck` phải
+chờ tới 10 phút mới chuyển lại, trong gap đó đơn có thể trượt (timeout **không** phải
+`model_unavailable` nên extractor không tự failover). Admin panel (`admin.py:91`) cũng đọc
+DB nên hiển thị model sai.
+
+Cách sửa đề xuất (theo pattern sẵn có của handlers: `nullcontext(db) if db else
+get_db_connection(db_path)`): trong `failover_active_model`, nếu `db is None` thì mở
+`get_db_connection(settings.sqlite_db_path)` và ghi trong scope đó. Test: mở rộng
+`tests/test_llm_failover.py::test_failover_swaps_to_reachable_model_and_persists` dùng
+DB tmp thật, assert `active_model_id` đã ghi. Sửa xong phải restart bot (SIGTERM) để
+`bot_data` nạp lại từ DB.
+
+## Trạng thái (2026-12-11 19:05) — sau shutdown máy
+
+- Máy shutdown bất ngờ lúc **2026-12-11 ~14:15** (log bot dừng giữa dòng, **không** có
+  `Application is stopping` → không phải SIGTERM graceful). Boot lại **18:58:56**
+  (`kern.boottime`), watchdog dựng bot lúc **19:01:31**.
+- Bot **sống**: pid **2055** (cwd = `$CASS_DIR`), `Application started` **2026-12-11 19:01:32**.
+  getUpdates 200 OK đều 10s, `bot_liveness_heartbeat` + `check_due_reminders` +
+  `error_storm_watch` + `llm_model_healthcheck` chạy đúng. **0 ERROR / 0 Unhandled exception**
+  từ lúc restart.
+- Ngày 2026-12-11 trước shutdown: 3 `Unhandled exception` (01:15:39, 08:28:58, 08:32:17) —
+  cả 3 `httpx.ReadError` → `_is_transient_error` lọc thành WARNING, **0 incident**.
+- Watcher: chết vì shutdown (không phải bug mới) → dựng lại lần 4: background task
+  **`bttpodjev`**, pid **2536**, lock `/tmp/cassette-incident.offset.lock` (pid 2536),
+  offset `46316405 12258` = EOF khớp `stat`. Bash watcher, **không dùng Monitor** (luật sếp).
+- `logs/incidents.jsonl`: **14 dòng, 7 unresolved** — y nguyên lịch sử 2026-12-03→12-06,
+  không có dòng mới. 0 `network_degraded`.
+- Watchdog `bots-watchdog.sh` (coordinator-tele) sống: pid 2045/2053/2166.
+- Git: `HEAD` = `origin/main` @ **`1c454f9`**; working tree chỉ `.workspace/CONTEXT.md`.
+
+## Trạng thái (2026-12-10 22:08)
+
+- Bot **sống**: pid **1603**, `Application started` 2026-12-08 19:33:51 (uptime 2 ngày 2 giờ).
+  getUpdates 200 OK, `error_storm_watch` chạy đều mỗi 30s. Không restart, không kill.
+- 5 `Unhandled exception` hôm nay (12:47, 17:45, 18:04, 19:08, 20:56) — **tất cả**
+  `telegram.error.NetworkError: httpx.ReadError` → `_is_transient_error` lọc thành WARNING,
+  **0 incident mới**. Rải rác cả ngày, không phải storm (5 lỗi/5 phút mới tính).
+- Watcher **chết lần thứ 3** (task `bn4iva1bv`/pid 99901 không còn, lock cũng không có)
+  → dựng lại: task **`bvkhhxj78`**, pid **79822**, lock `/tmp/cassette-incident.offset.lock`,
+  offset `46316405 12258` = EOF (khớp `stat`). Bash watcher, **không dùng Monitor** (luật sếp).
+  - Đây là lần chết thứ 3 liên tiếp của background task → **cân nhắc thật**: để
+    `bots-watchdog.sh` (60s loop) trông watcher thay vì tin background task của harness.
+- `logs/incidents.jsonl`: vẫn **14 dòng, 7 unresolved** — y nguyên lịch sử 2026-12-03→12-05,
+  không có dòng mới. 0 incident mới 2026-12-08→12-10.
+- Git: `HEAD` = `origin/main` @ **`1c454f9`**; working tree chỉ `.workspace/CONTEXT.md`.
+
+## Trạng thái (2026-12-09 21:18)
+
+- Bot **sống**: pid **1603** (uptime 1 ngày 1 giờ, từ 2026-12-08 19:33:51), `Application started`
+  2026-12-08 19:33:51. getUpdates 200 OK, `bot_liveness_heartbeat` + `error_storm_watch` chạy đều.
+- Watcher **đã chết lần nữa** (task cũ `b35obdxc5`, pid 7447 không còn, lock không tồn tại)
+  → dựng lại: task **`bn4iva1bv`**, pid **99901**, lock `/tmp/cassette-incident.offset.lock`,
+  offset `46316405 12258` = EOF (khớp `stat` file). Bash watcher, không dùng Monitor (luật sếp).
+- `logs/incidents.jsonl`: vẫn **14 dòng, 7 unresolved** — y nguyên lịch sử 2026-12-03→12-05,
+  không có dòng mới. 0 incident mới 2026-12-08→12-09.
+- Git: `origin/main` @ **`1c454f9`**; working tree chỉ `.workspace/CONTEXT.md`.
+
+### Việc dở (chưa đổi)
+
+- Fix `classify_intent` cho tin chat thường bị đẩy vào pipeline tạo đơn vẫn **chờ sếp duyệt**.
+- Watcher chết im lặng 2 lần liên tiếp (7447, rồi không rõ) — nếu chết tiếp lần 3, cân nhắc
+  để `bots-watchdog.sh` (60s loop) trông watcher thay vì tin vào background task của harness.
+
+## Trạng thái (2026-12-08 19:45)
+
+- Bot **sống**: pid **1603**, `Application started` 2026-12-08 19:33:51, uptime ~11 phút.
+  getUpdates 200 OK, heartbeat + `check_due_reminders` + `error_storm_watch` chạy đều.
+- Watcher **đã chết** (task cũ `b7gsvvl8c`, pid 2517 không còn) → đã dựng lại:
+  task **`b35obdxc5`**, pid **7447**, lock `/tmp/cassette-incident.offset.lock`,
+  offset `46316405 12258` = EOF. Bash watcher, không dùng Monitor (luật sếp).
+- `logs/incidents.jsonl`: **14 dòng, 7 unresolved** — toàn bộ là lịch sử 2026-12-03→12-05
+  (3 dòng text_extraction_salvage/correction/mutation_extraction_empty, 2 dòng unhandled_update
+  đã sửa `d59192e`/`997e100`, 2 dòng no_phone đã đánh dấu resolved bằng dòng 2026-12-06 15:45).
+  **0 incident mới hôm nay**; 5 `httpx.ReadError` trong ngày đều bị `_is_transient_error`
+  lọc thành WARNING.
+
+## Trạng thái (2026-12-08 19:34)
 
 - Goal: bot Telegram bán cassette chạy 24/7, tự phát hiện + sửa lỗi bóc tách đơn.
-- Status: **running** — pid **85391**, `Application started` lúc 2026-12-05 00:01:53.
-- Git: `origin/main` @ **`997e100`**.
-- Watcher: `scripts/watch-incidents.sh`, task `by78r1oux`, pid 85737.
+- Status: **running** — pid **1603**, `Application started` lúc **2026-12-08 19:33:51**.
+  - Trước đó 19:30:30 có SIGTERM: PTB log "Application is stopping" + graceful shutdown
+    sạch, rồi watchdog (`bots-watchdog.sh`) dựng lại. Không phải crash.
+  - Sau restart: getUpdates 200 OK liên tục (19:34:02, 19:34:12…), heartbeat +
+    `check_due_reminders` + `error_storm_watch` chạy đúng.
+  - Trong ngày chỉ có 5 `Unhandled exception` kèm `httpx.ReadError` (09:51, 13:46, 17:43,
+    17:59, 18:00) — đều bị `_is_transient_error` lọc thành WARNING, **0 incident mới**.
+- Git: `origin/main` @ **`1c454f9`**; working tree chỉ còn `.workspace/`.
+- Watchdog: `bots-watchdog.sh` (coordinator-tele) 3 tiến trình 1593/1601/1738 vẫn sống.
+- Watcher: `scripts/watch-incidents.sh`, task **`b7gsvvl8c`**, pid **2517**, lock
+  `/tmp/cassette-incident.offset.lock`, offset `inode=46316405 size=12258` = EOF.
+  Bật bằng bash watcher, **không dùng Monitor** theo luật của sếp.
+- 2 incident `text_extraction_no_phone` + `draft_build_no_phone` lúc 23:01 **đã đánh dấu
+  resolved** 2026-12-06 15:45: là tin góp ý của sếp bị đẩy vào pipeline tạo đơn, không phải
+  đơn lỗi. Fix `classify_intent` vẫn **chờ sếp duyệt** (mục "Việc dở").
+
+### BUG sếp bắt 2026-12-05 22:45 — "nhập đơn 0đ vẫn báo preview đơn" (`2da1f3e`)
+
+Hai nguyên nhân độc lập, cả hai đều lọt test cũ:
+1. **`src/bot/app.py` đăng ký `pattern=r"^ord:(cf|ca|ad|cs|bk|noop):"`, thiếu `zc|ze`**
+   → nút cảnh báo bấm không ai nhận (chết im). Test cũ gọi thẳng
+   `handle_order_callback` nên không qua dispatch → pass giả.
+2. Cảnh báo chỉ hiện **sau khi bấm Xác nhận**; lúc nhập xong vẫn là preview thường.
+
+Sửa:
+- `ORDER_CALLBACK_PREFIX` trong `callbacks.py` là nguồn duy nhất; `app.py` đăng ký
+  đúng hằng đó (không chép regex nữa).
+- `render_preview_card()` trong `ingest.py`: `cod_amount == 0` → trả card cảnh báo
+  (copy sếp duyệt, 3 nút) thay cho preview thường → **thấy ngay khi nhập**.
+- `render_zero_cod_warning` chỉ còn 1 bản (ở `ingest.py`), `callbacks.py` import.
+- Test mới: preview-is-warning / preview-thường; pattern lấy từ `build_application`
+  phải khớp mọi action; 1 test dispatcher offline xử lý update `ord:zc` thật → DB.
+- `tests/test_customer_classification_runtime.py` fixture thêm `cod_amount` (nếu 0
+  thì giờ ra card cảnh báo, làm hỏng ý đồ test classification).
+
+Verify: `pytest tests -q` → **745 passed**; ruff sạch. Đã báo sếp bằng lời đơn giản
+(xin lỗi + hướng dẫn bấm), mời nhập thử 1 đơn 0đ.
+
+### Tính năng cảnh báo đơn thu 0 đồng (`7aef2fb` → `2da1f3e`, sếp duyệt copy 2026-12-05)
+
+Đơn mới mà `cod_amount = 0` → ngay khi bóc xong tin nhắn (không cần bấm gì) card
+cảnh báo hiện thay cho preview, 3 nút: `✅ Đúng, thu 0 đồng` (`ord:zc`),
+`✏️ Nhập lại số tiền thu` (`ord:ze`), `❌ Huỷ bỏ` (`ord:ca`). `ord:zc` lưu đơn với
+COD 0. `ord:ze` đặt `action_state = await_zero_cod` (5 phút); gõ số tiền →
+`parse_vnd_amount` → **chỉ ghi vào draft rồi hiện lại preview** kèm dòng
+"TIỀN THU MỚI: …"; lưu chỉ khi bấm `ord:cf`. Nhập sai → hỏi lại; gõ 0 → cảnh báo
+0 đồng lại (không bypass). Bỏ `persist_draft_order` khỏi nhánh này (`1c454f9`).
+
+- `src/bot/handlers/ingest.py` — `render_zero_cod_warning` (1 bản duy nhất) +
+  `render_preview_card` chuyển hướng khi COD 0.
+- `src/bot/handlers/callbacks.py` — `ORDER_CALLBACK_PREFIX` (nguồn duy nhất cho
+  dispatch + parse), `persist_draft_order` tách khỏi handler để nhánh nút và nhánh
+  gõ chữ dùng chung.
+- `src/bot/handlers/order_actions.py` — nhánh `await_zero_cod`.
+- `tests/test_zero_cod_warning.py` — 9 test, gồm dispatcher offline chạy thật.
+- `ord:ca` xoá luôn `action_state` cũ để nhập lại tiền không bị treo.
+
 
 ### Sự cố 2026-12-04T23:59:06 — `ValueError: no active connection` (đã sửa, `997e100`)
 
@@ -146,6 +335,16 @@ User là người lớn tuổi, không rành công nghệ:
   warning, không báo sếp, không nhắn user. Lý do: rớt mạng sẽ spam monitor liên tục.
 
 ## Việc dở
+
+- **TẠM DỪNG (2026-12-05 23:05)**: 2 incident `text_extraction_no_phone` +
+  `draft_build_no_phone` lúc 23:01:46 với raw_text là tin góp ý của sếp
+  ("Đã được đâu, nhập đơn 0đ vẫn báo preview đơn đấy"). Đã trace: `handle_text_order`
+  đẩy MỌI text chưa khớp state vào pipeline tạo đơn; `classify_intent()` trong
+  `src/services/intent_router.py` có sẵn nhưng **không được gọi ở đó**, nên câu chat
+  thường bị bóc đơn → 2 incident rác. Log 23:00 cho thấy LLM trả đúng "không phải
+  đơn hàng" nhưng bị vứt. **Chưa sửa** — coordinator báo sếp nói "nhắn nhầm", đang
+  chờ sếp xác nhận trước khi sửa. 2 dòng incident vẫn `resolved: false`.
+
 
 - Chưa test end-to-end qua Telegram thật (gửi tin đặt hàng thật vào bot) sau restart.
 - Chưa có test cho nhánh `report_incident` khi chính việc ghi file lỗi (đang chỉ log exception).
