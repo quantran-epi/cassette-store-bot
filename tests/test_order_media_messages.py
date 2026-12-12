@@ -26,6 +26,7 @@ def _bot() -> MagicMock:
     bot.send_message = AsyncMock()
     bot.send_photo = AsyncMock()
     bot.send_media_group = AsyncMock()
+    bot.get_file = AsyncMock()
     return bot
 
 
@@ -87,9 +88,51 @@ async def test_three_photos_send_album_with_caption_on_first_and_keyboard_below(
 async def test_broken_file_id_falls_back_to_text_message():
     bot = _bot()
     bot.send_media_group.side_effect = BadRequest("wrong file identifier/HTTP URL specified")
+    bot.get_file.side_effect = TelegramError("Bad Request: invalid file_id")
     await send_order_message(bot, 11, CARD, photo_file_ids=["dead1", "dead2"])
     bot.send_message.assert_awaited_once()
     assert bot.send_message.call_args.kwargs["text"] == CARD
+
+
+@pytest.mark.asyncio
+async def test_album_drops_the_dead_photo_and_keeps_the_good_ones():
+    """Order has 3 photos, photo #2 is dead: album retries with the other two + card."""
+    bot = _bot()
+
+    async def _get_file(fid):
+        if fid == "dead_2":
+            raise BadRequest("Bad Request: invalid file_id")
+        return MagicMock()
+
+    bot.get_file.side_effect = _get_file
+    attempts = []
+
+    async def _group(chat_id, media):
+        attempts.append([m.media for m in media])
+        if "dead_2" in attempts[-1]:
+            raise BadRequest("wrong file identifier/HTTP URL specified")
+
+    bot.send_media_group.side_effect = _group
+
+    await send_order_message(bot, 11, CARD, photo_file_ids=["good_1", "dead_2", "good_3"])
+
+    assert attempts[0] == ["good_1", "dead_2", "good_3"]
+    assert attempts[-1] == ["good_1", "good_3"]
+    last_media = bot.send_media_group.call_args.kwargs["media"]
+    assert last_media[0].caption == CARD
+    bot.send_message.assert_not_awaited()  # the card never degraded to text
+
+
+@pytest.mark.asyncio
+async def test_error_naming_the_photo_drops_it_without_probing():
+    bot = _bot()
+    bot.send_media_group.side_effect = [
+        BadRequest('bad photo "p2"'),
+        MagicMock(),
+    ]
+    await send_order_message(bot, 11, CARD, photo_file_ids=["p1", "p2", "p3"])
+    assert len(bot.send_media_group.call_args.kwargs["media"]) == 2
+    bot.get_file.assert_not_awaited()
 
 
 @pytest.mark.asyncio

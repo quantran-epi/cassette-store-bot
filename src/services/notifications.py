@@ -53,40 +53,84 @@ async def send_order_message(
         return
 
     caption = fit_caption(text)
-    try:
-        if len(photos) == 1:
-            await bot.send_photo(
-                chat_id=chat_id,
-                photo=photos[0],
-                caption=caption,
-                reply_markup=reply_markup,
-                parse_mode=parse_mode,
-            )
+    payload: tuple[str, ...] = tuple(photos[:10])
+    while payload:
+        try:
+            if len(payload) == 1:
+                await bot.send_photo(
+                    chat_id=chat_id,
+                    photo=payload[0],
+                    caption=caption,
+                    reply_markup=reply_markup,
+                    parse_mode=parse_mode,
+                )
+                return
+            # Album: Telegram only accepts a caption (and markup) on the first item.
+            media = [
+                InputMediaPhoto(
+                    media=fid, caption=caption if i == 0 else None, parse_mode=parse_mode
+                )
+                for i, fid in enumerate(payload)
+            ]
+            await bot.send_media_group(chat_id=chat_id, media=media)
+            if reply_markup is not None:
+                # Media groups cannot carry a keyboard: send it right under the album.
+                await bot.send_message(
+                    chat_id=chat_id,
+                    text="📦 <i>Bấm nút bên dưới để mở đơn.</i>",
+                    reply_markup=reply_markup,
+                    parse_mode=parse_mode,
+                )
             return
-        # Album: Telegram only accepts a caption (and markup) on the first item.
-        media = [
-            InputMediaPhoto(media=fid, caption=caption if i == 0 else None, parse_mode=parse_mode)
-            for i, fid in enumerate(photos[:10])
-        ]
-        await bot.send_media_group(chat_id=chat_id, media=media)
-        if reply_markup is not None:
-            # Media groups cannot carry a keyboard: send it right under the album.
-            await bot.send_message(
-                chat_id=chat_id,
-                text="📦 <i>Bấm nút bên dưới để mở đơn.</i>",
-                reply_markup=reply_markup,
-                parse_mode=parse_mode,
+        except TelegramError as exc:
+            # A dead file_id fails the whole album. Drop the offending photo and retry
+            # so the good ones still reach the user; only then fall back to text.
+            dropped = _drop_rejected_photo(payload, exc)
+            if dropped is None:
+                dropped = await _drop_dead_photos(bot, payload)
+            if not dropped or dropped == payload:
+                break
+            payload = dropped
+            logger.warning(
+                "Order photo rejected for chat %s, retrying with %d of the remaining photos: %s",
+                chat_id,
+                len(payload),
+                exc,
             )
-    except TelegramError as exc:
-        logger.warning(
-            "Order media send failed for chat %s (%d photos), falling back to text: %s",
-            chat_id,
-            len(photos),
-            exc,
-        )
-        await bot.send_message(
-            chat_id=chat_id, text=text, reply_markup=reply_markup, parse_mode=parse_mode
-        )
+
+    logger.warning(
+        "Order media send failed for chat %s, falling back to text", chat_id
+    )
+    await bot.send_message(
+        chat_id=chat_id, text=text, reply_markup=reply_markup, parse_mode=parse_mode
+    )
+
+
+def _drop_rejected_photo(payload: tuple[str, ...], exc: TelegramError) -> tuple[str, ...] | None:
+    """Remove the photo Telegram complained about; None when the error names no photo."""
+    message = str(exc)
+    for fid in payload:
+        if fid and fid in message:
+            return tuple(p for p in payload if p != fid)
+    return None
+
+async def _drop_dead_photos(bot: Bot, payload: tuple[str, ...]) -> tuple[str, ...] | None:
+    """Find unusable file_ids with get_file so one bad photo does not sink the album.
+
+    Telegram's media-group rejection does not say which file_id is wrong, so probing is
+    the only way to keep the good photos. Returns None when the probe itself fails.
+    """
+    alive: list[str] = []
+    try:
+        for fid in payload:
+            try:
+                await bot.get_file(fid)
+                alive.append(fid)
+            except TelegramError:
+                logger.warning("Dropping unusable order photo file_id")
+    except Exception:
+        return None
+    return tuple(alive) if alive else None
 
 
 def _format_time_vn(val: Any, is_utc: bool = False) -> str:
