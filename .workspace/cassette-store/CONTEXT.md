@@ -2,20 +2,20 @@
 
 **Đọc file này trước khi làm bất cứ gì.** Đây là context chính thức, không phải lịch sử chat.
 
-## Trạng thái (2026-12-12 21:02) — ảnh kèm tin nhắn đơn ĐÃ LIVE
+## Trạng thái (2026-12-12 21:10) — ảnh kèm tin nhắn đơn ĐÃ LIVE
 
-- Yêu cầu sếp chốt lúc 08:15 đã **code xong, push, restart**: commit **`3803018`**, tiếp là
-  **`1932520`** (bỏ đúng ảnh hỏng, giữ ảnh tốt). `HEAD` = `origin/main`.
-- Bot hiện tại **pid 97092**, `Application started` **2026-12-12 21:02:19** (đã restart 2 lần:
-  pid 2055 → 92466 → 97092, mỗi lần SIGTERM sạch, không crash). Sau restart: getUpdates 200 OK,
-  heartbeat chạy, **0 ERROR**.
-- Watcher vẫn sống suốt, pid **88898**, lock `/tmp/cassette-incident.offset.lock`,
-  offset `46316405 12258` = EOF. Restart bot **không** làm chết watcher.
+- Yêu cầu sếp chốt lúc 08:15 đã **code xong, push, restart**. Chuỗi commit:
+  `3803018` (gửi ảnh) → `1932520` (giữ ảnh tốt khi 1 file_id chết) → `ed71f4c` (chống spam
+  album + timeout). `HEAD` = `origin/main`.
+- Bot hiện tại **pid 3144**, `Application started` **2026-12-12 21:10:31** (restart 3 lần:
+  2055 → 92466 → 97092 → 3144, mỗi lần SIGTERM sạch). Sau restart: getUpdates 200 OK, 0 ERROR.
+- Watcher vẫn sống suốt, pid **88898**, offset `46316405 12258` = EOF. Restart bot **không**
+  làm chết watcher.
 - Trong ngày (08:13, 15:00) thêm 2 `Unhandled exception` — `Bad Gateway` (Telegram) và
   `httpx.ReadError` → đều bị `_is_transient_error` lọc WARNING, **0 incident**. 0 incident mới.
-- **Đã gửi thật 1 album 2 ảnh + card qua bot thật** tới chat owner (`send_order_message` với
-  file_id thật của đơn #871) → `SEND OK`, log không có lỗi nào. 6 đơn prod gần nhất có ảnh:
-  tất cả file_id đều `get_file` OK (không có ảnh chết).
+- **Đã gửi thật 1 album 2 ảnh + card qua bot thật** (file_id thật đơn #871) → `SEND OK`, log
+  sạch. **VIỆC PHẢI NHỚ:** tin đó gửi vào chat Telegram của sếp — lần sau gửi test thì báo
+  trước, đừng lặng lẽ gửi vào chat sếp. 6 đơn prod gần nhất có ảnh: file_id đều `get_file` OK.
 
 ### Tính năng ảnh kèm tin (commit `3803018`)
 
@@ -26,25 +26,31 @@ không ảnh → chữ trơn như cũ; (d) cả thông báo nhóm lẫn màn chi
 **Ảnh hỏng (`1932520`):** Telegram fail cả album nếu 1 file_id chết và không nói file_id nào.
 `send_order_message` thử (1) lấy file_id từ chính câu lỗi, (2) `get_file` từng ảnh để tìm ảnh
 chết, bỏ nó, gửi lại album còn ảnh tốt + card; chỉ khi **không còn ảnh nào dùng được** mới
-fallback chữ. `get_file` là 1 API call/ảnh, chỉ chạy trên nhánh lỗi nên không tốn gì lúc bình
-thường.
+fallback chữ. `get_file` **có timeout cứng** (`connect_timeout=3.0, read_timeout=5.0`) — gateway
+chậm không treo bot.
+
+**Chống spam album (`ed71f4c`):** album không mang được keyboard, nên card + nút phải là 1 tin
+chữ riêng ngay dưới. Bug cũ: `edit_or_send_order_card` thấy `query.message` là tin chữ trong khi
+đơn "có ảnh" → coi là đổi loại → **gửi lại cả album + một tin "bấm nút"** mỗi lần đổi trạng thái.
+Sửa: album không caption, card chữ + keyboard ngay dưới, `message_id` của tin card lưu vào
+`_ALBUM_COMPANIONS` (dict RAM, tối đa 2000 mục) → đổi trạng thái chỉ `edit_message_text`, **không
+gửi lại album**. Có test hồi quy tái hiện đúng ca này.
 
 - `src/services/notifications.py` — `send_order_message()` (0 ảnh → `send_message`; 1 ảnh →
-  `send_photo` + caption; ≥2 → `send_media_group` caption ở media[0], keyboard gửi kèm 1 tin
-  nhỏ ngay dưới vì album không mang được nút), `fit_caption()` (cắt ≤1024 ký tự, không cắt đôi
-  thẻ HTML), `edit_or_send_order_card()` (tin ảnh → `edit_message_caption`; tin chữ →
-  `edit_message_text`; **đổi loại** thì gửi card mới rồi `delete` tin cũ, vì Telegram không cho
-  đổi ảnh ↔ chữ tại chỗ), `broadcast_to_whitelist(..., photo_file_ids=)`.
+  `send_photo` + caption; ≥2 → `send_media_group` + **1 tin card chữ có keyboard ngay dưới**),
+  `fit_caption()` (cắt ≤1024 ký tự, không cắt đôi thẻ HTML), `edit_or_send_order_card()` (tin
+  ảnh → `edit_message_caption`; tin chữ → `edit_message_text`; **đổi loại thật** thì gửi card mới
+  rồi `delete` tin cũ, vì Telegram không cho đổi ảnh ↔ chữ tại chỗ),
+  `broadcast_to_whitelist(..., photo_file_ids=)`.
 - `src/bot/handlers/orders.py` — `ord_v` / `ord_vls` dùng `edit_or_send_order_card`.
 - `src/bot/handlers/order_actions.py` — 3 màn chi tiết dùng helper; 3 broadcast (đóng gói,
   tạo vận đơn, giao) truyền `photo_file_ids`.
 - `src/bot/handlers/callbacks.py` — broadcast đơn mới truyền `photo_file_ids`.
-- `tests/test_order_media_messages.py` — 16 test: 0/1/3 ảnh, file_id hỏng → bỏ đúng ảnh hỏng
-  rồi gửi lại, toàn bộ ảnh hỏng → fallback text, caption >1024, cắt thẻ giữa chừng,
-  `edit_message_caption` khi đổi trạng thái, thêm ảnh sau → thay tin, "not modified" im lặng,
-  và 1 test chạy thật `ord_st:<id>:DA_DONG_GOI` (DB + broadcast + card).
-- Verify: `pytest tests -q` → **762 passed**; ruff sạch; **gửi thật 1 album 2 ảnh qua bot thật
-  tới chat owner → OK**; fallback thử offline với bot giả.
+- `tests/test_order_media_messages.py` — 19 test: 0/1/3 ảnh, file_id hỏng → bỏ đúng ảnh hỏng
+  rồi gửi lại, toàn bộ ảnh hỏng → fallback text, probe có timeout, caption >1024, cắt thẻ giữa
+  chừng, `edit_message_caption` khi đổi trạng thái, **album không bị gửi lại khi đổi trạng thái**,
+  thêm ảnh sau → thay tin, "not modified" im lặng, và 1 test chạy thật `ord_st:<id>:DA_DONG_GOI`.
+- Verify: `pytest tests -q` → **765 passed**; ruff sạch; gửi thật 1 album 2 ảnh qua bot thật → OK.
 - DB prod: 32/872 đơn có ảnh → phần lớn đơn không ảnh vẫn đi đường text như cũ.
 - Chưa test end-to-end qua Telegram thật (cần 1 đơn có ảnh do người thật gửi).
 
