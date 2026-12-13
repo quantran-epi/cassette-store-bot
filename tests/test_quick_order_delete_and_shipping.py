@@ -124,6 +124,17 @@ def test_shipping_helper_card_and_keyboard_cod():
     assert "ord_act:track:88" in callbacks
     assert "ord_v_cur:88" in callbacks
 
+    # Owner's button order: copy name/phone, address, then note -> COD -> goods.
+    labels = [
+        [btn.text for btn in row]
+        for row in kb.inline_keyboard
+    ]
+    assert labels[0] == ["👤 Copy Tên khách", "📞 Copy SĐT"]
+    assert labels[1] == ["📍 Copy Địa chỉ"]
+    assert labels[2][0].startswith("📝 Copy Ghi chú giao hàng")
+    assert labels[3][0].startswith("💰 Copy Tiền COD")
+    assert labels[4][0].startswith("📦 Copy Hàng hoá")
+
 
 def test_shipping_helper_note_non_cod():
     """Verify static note is 'Cho xem hàng' when non-COD."""

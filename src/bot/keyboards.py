@@ -488,9 +488,10 @@ def build_shipping_helper_keyboard(order: Order) -> InlineKeyboardMarkup:
         [
             InlineKeyboardButton("📍 Copy Địa chỉ", copy_text=CopyTextButton(text=safe_addr)),
         ],
+        # Owner's order: shipping note, then COD, then goods.
         [
             InlineKeyboardButton(
-                "📦 Copy Hàng hoá (băng cát sét)", copy_text=CopyTextButton(text="băng cát sét")
+                "📝 Copy Ghi chú giao hàng", copy_text=CopyTextButton(text=shipping_note)
             ),
         ],
         [
@@ -500,7 +501,7 @@ def build_shipping_helper_keyboard(order: Order) -> InlineKeyboardMarkup:
         ],
         [
             InlineKeyboardButton(
-                "📝 Copy Ghi chú giao hàng", copy_text=CopyTextButton(text=shipping_note)
+                "📦 Copy Hàng hoá (băng cát sét)", copy_text=CopyTextButton(text="băng cát sét")
             ),
         ],
     ]
