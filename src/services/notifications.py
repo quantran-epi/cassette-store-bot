@@ -236,6 +236,42 @@ async def edit_or_send_order_card(
             logger.debug("Could not delete replaced card message: %s", exc)
 
 
+async def edit_card_text(
+    query: Any,
+    text: str,
+    reply_markup: InlineKeyboardMarkup | None = None,
+    parse_mode: str = "HTML",
+) -> bool:
+    """Edit the text of the card the button was pressed on, whatever kind it is.
+
+    Buttons live on photo cards too (a 1-photo detail), and Telegram answers
+    ``edit_message_text`` there with "There is no text in the message to edit". That
+    used to abort the whole handler, so the button looked dead. Returns True when the
+    card was updated, False when Telegram refused (caller can send a fresh message).
+    """
+    from telegram.error import BadRequest
+
+    try:
+        await query.edit_message_text(text=text, reply_markup=reply_markup, parse_mode=parse_mode)
+        return True
+    except BadRequest as exc:
+        message = str(exc).lower()
+        if "not modified" in message:
+            return True
+        if "no text in the message" not in message:
+            # Real failure (chat not found, too old): report it, never abort the handler.
+            return False
+    try:
+        await query.edit_message_caption(
+            caption=fit_caption(text), reply_markup=reply_markup, parse_mode=parse_mode
+        )
+        return True
+    except BadRequest as exc:
+        if "not modified" in str(exc).lower():
+            return True
+        return False
+
+
 async def broadcast_to_whitelist(
     bot: Bot,
     whitelist_ids: Iterable[int],

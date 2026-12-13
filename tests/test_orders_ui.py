@@ -1253,7 +1253,7 @@ async def test_order_action_track_state_and_cancel():
 
     assert "action_state" not in context.user_data
     query.edit_message_text.assert_awaited_once()
-    assert "ĐÃ HUỶ THAO TÁC" in query.edit_message_text.call_args[0][0]
+    assert "ĐÃ HUỶ THAO TÁC" in query.edit_message_text.call_args.kwargs["text"]
 
 
 @pytest.mark.asyncio

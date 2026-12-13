@@ -30,7 +30,11 @@ from src.db.orders import (
 )
 from src.db.reminders import get_reminders_by_order_id
 from src.models.order import OrderStatus
-from src.services.notifications import edit_or_send_order_card, send_order_message
+from src.services.notifications import (
+    edit_card_text,
+    edit_or_send_order_card,
+    send_order_message,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -182,7 +186,7 @@ async def handle_order_nav_callback(update: Update, context: ContextTypes.DEFAUL
         now_vn = datetime.now(TZ_VN)
         keyboard = build_date_picker_keyboard(base_date=now_vn)
         try:
-            await query.edit_message_text(
+            await edit_card_text(query,
                 text="📅 <b>CHỌN NGÀY XEM ĐƠN HÀNG</b>\n\nBác chạm vào ngày muốn xem bên dưới nhé:",
                 reply_markup=keyboard,
                 parse_mode="HTML",
@@ -197,7 +201,7 @@ async def handle_order_nav_callback(update: Update, context: ContextTypes.DEFAUL
         if context.user_data:
             context.user_data.pop("action_state", None)
         try:
-            await query.edit_message_text(
+            await edit_card_text(query,
                 text="📝 <b>NHẬP ĐƠN HÀNG MỚI</b>\n\n"
                 "Bác hãy dán đoạn tin nhắn đặt hàng của khách vào ô chat bên dưới nhé!",
                 parse_mode="HTML",
@@ -225,12 +229,12 @@ async def handle_order_nav_callback(update: Update, context: ContextTypes.DEFAUL
         async with db_ctx as active_db:
             if not active_db:
                 logger.error("DB connection unavailable for status list")
-                await query.edit_message_text("⚠️ Lỗi cơ sở dữ liệu. Bác vui lòng thử lại sau!")
+                await edit_card_text(query, "⚠️ Lỗi cơ sở dữ liệu. Bác vui lòng thử lại sau!")
                 return
 
             card_text, keyboard = await _render_status_list_page(active_db, status, page)
             try:
-                await query.edit_message_text(
+                await edit_card_text(query,
                     text=card_text,
                     reply_markup=keyboard,
                     parse_mode="HTML",
@@ -256,13 +260,13 @@ async def handle_order_nav_callback(update: Update, context: ContextTypes.DEFAUL
         async with db_ctx as active_db:
             if not active_db:
                 logger.error("DB connection unavailable for order detail")
-                await query.edit_message_text("⚠️ Lỗi cơ sở dữ liệu. Bác vui lòng thử lại sau!")
+                await edit_card_text(query, "⚠️ Lỗi cơ sở dữ liệu. Bác vui lòng thử lại sau!")
                 return
 
             order = await get_order_by_id(active_db, order_id)
             if not order:
                 try:
-                    await query.edit_message_text("⚠️ Đơn hàng không tồn tại hoặc đã bị xoá.")
+                    await edit_card_text(query, "⚠️ Đơn hàng không tồn tại hoặc đã bị xoá.")
                 except BadRequest as e:
                     if "Message is not modified" not in str(e):
                         raise
@@ -305,7 +309,7 @@ async def handle_order_nav_callback(update: Update, context: ContextTypes.DEFAUL
     async with db_ctx as active_db:
         if not active_db:
             logger.error("DB connection unavailable for handle_order_nav_callback")
-            await query.edit_message_text("⚠️ Lỗi cơ sở dữ liệu. Bác vui lòng thử lại sau!")
+            await edit_card_text(query, "⚠️ Lỗi cơ sở dữ liệu. Bác vui lòng thử lại sau!")
             return
 
         if action in ("dt", "pg", "bk"):
@@ -340,7 +344,7 @@ async def handle_order_nav_callback(update: Update, context: ContextTypes.DEFAUL
             )
 
             try:
-                await query.edit_message_text(
+                await edit_card_text(query,
                     text=card_text,
                     reply_markup=keyboard,
                     parse_mode="HTML",
@@ -360,7 +364,7 @@ async def handle_order_nav_callback(update: Update, context: ContextTypes.DEFAUL
             order = await get_order_by_id(active_db, order_id)
             if not order:
                 try:
-                    await query.edit_message_text(
+                    await edit_card_text(query,
                         "⚠️ Đơn hàng không tồn tại hoặc đã bị xoá.",
                     )
                 except BadRequest as e:

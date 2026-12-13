@@ -220,9 +220,15 @@ def _is_transient_error(exc: BaseException | None) -> bool:
     PTB wraps httpx transport failures in telegram.error.NetworkError (TimedOut is a
     subclass); RetryAfter is Telegram rate limiting. Filing an incident for these would
     page the owner on every dropped connection.
-    """
-    from telegram.error import NetworkError, RetryAfter
 
+    BadRequest is a *subclass* of NetworkError in PTB, so it must be excluded first:
+    a 400 is our bug (editing a photo message as text, HTML that will not parse), not a
+    blip, and classifying it as transient hid those failures behind a warning line.
+    """
+    from telegram.error import BadRequest, NetworkError, RetryAfter
+
+    if isinstance(exc, BadRequest):
+        return False
     if isinstance(exc, (NetworkError, RetryAfter)):
         return True
     try:

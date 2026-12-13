@@ -12,6 +12,7 @@ from src.models.order import Order, OrderStatus
 from src.services.notifications import (
     CAPTION_LIMIT,
     broadcast_to_whitelist,
+    edit_card_text,
     edit_or_send_order_card,
     fit_caption,
     format_order_created_broadcast,
@@ -355,6 +356,68 @@ async def test_album_companion_edit_falls_back_when_telegram_rejects():
     await edit_or_send_order_card(query, bot, CARD, photo_file_ids=["f1", "f2"])
     # Replaced with a fresh card instead of leaving the old one stale.
     assert bot.send_message.call_count >= 1
+
+
+# --- buttons must work on a photo card ---------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_ship_helper_button_works_on_a_photo_card(test_db):
+    """Regression: the button looked dead because edit_message_text on a photo raises."""
+    from src.bot.handlers.order_actions import handle_order_action_callback
+
+    oid = await create_order(
+        test_db, _order(status=OrderStatus.CHO_LAM, photo_file_ids=["f1"])
+    )
+
+    query = MagicMock()
+    query.answer = AsyncMock()
+    query.data = f"ord_act:ship_helper:{oid}"
+    photo_message = MagicMock(spec=Message, photo=("small", "large"), chat_id=11)
+    query.message = photo_message
+    query.edit_message_text = AsyncMock(
+        side_effect=BadRequest("There is no text in the message to edit")
+    )
+    query.edit_message_caption = AsyncMock()
+
+    update = MagicMock(spec=Update)
+    update.callback_query = query
+    update.effective_chat = MagicMock(spec=Chat, id=11)
+
+    context = MagicMock()
+    context.application.bot_data = {"db": test_db}
+    context.bot_data = {"db": test_db}
+
+    await handle_order_action_callback(update, context)
+
+    query.edit_message_caption.assert_awaited_once()
+    assert "HỖ TRỢ TẠO MÃ ĐƠN" in query.edit_message_caption.call_args.kwargs["caption"]
+
+
+@pytest.mark.asyncio
+async def test_edit_card_text_on_a_photo_card_falls_back_to_caption():
+    query = MagicMock()
+    query.edit_message_text = AsyncMock(
+        side_effect=BadRequest("There is no text in the message to edit")
+    )
+    query.edit_message_caption = AsyncMock()
+    assert await edit_card_text(query, CARD) is True
+    query.edit_message_caption.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_edit_card_text_reports_failure_instead_of_raising():
+    query = MagicMock()
+    query.edit_message_text = AsyncMock(side_effect=BadRequest("chat not found"))
+    query.edit_message_caption = AsyncMock(side_effect=BadRequest("chat not found"))
+    assert await edit_card_text(query, CARD) is False
+
+
+def test_bad_request_is_not_treated_as_a_network_blip():
+    """BadRequest subclasses NetworkError, which used to hide 400s as warnings."""
+    from src.bot.app import _is_transient_error
+
+    assert _is_transient_error(BadRequest("There is no text in the message to edit")) is False
 
 
 # --- end to end through a handler --------------------------------------------

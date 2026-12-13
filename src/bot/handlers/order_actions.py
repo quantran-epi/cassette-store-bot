@@ -33,7 +33,7 @@ from src.db.orders import (
     update_order_tracking,
 )
 from src.models.order import OrderStatus
-from src.services.notifications import edit_or_send_order_card
+from src.services.notifications import edit_card_text, edit_or_send_order_card
 
 logger = logging.getLogger(__name__)
 
@@ -156,11 +156,11 @@ async def handle_order_status_callback(update: Update, context: ContextTypes.DEF
         db_ctx = _get_active_db_context(context)
         async with db_ctx as active_db:
             if not active_db:
-                await query.edit_message_text("⚠️ Lỗi cơ sở dữ liệu.")
+                await edit_card_text(query, "⚠️ Lỗi cơ sở dữ liệu.")
                 return
             order = await get_order_by_id(active_db, order_id)
             if not order:
-                await query.edit_message_text("⚠️ Đơn hàng không tồn tại.")
+                await edit_card_text(query, "⚠️ Đơn hàng không tồn tại.")
                 return
             from src.db.reminders import get_reminders_by_order_id
 
@@ -195,15 +195,15 @@ async def handle_order_status_callback(update: Update, context: ContextTypes.DEF
         db_ctx = _get_active_db_context(context)
         async with db_ctx as active_db:
             if not active_db:
-                await query.edit_message_text("⚠️ Lỗi cơ sở dữ liệu.")
+                await edit_card_text(query, "⚠️ Lỗi cơ sở dữ liệu.")
                 return
             order = await get_order_by_id(active_db, order_id)
             if not order:
-                await query.edit_message_text("⚠️ Đơn hàng không tồn tại.")
+                await edit_card_text(query, "⚠️ Đơn hàng không tồn tại.")
                 return
             menu_keyboard = build_status_selection_keyboard(order_id, order.status)
             try:
-                await query.edit_message_text(
+                await edit_card_text(query,
                     text=f"🔄 <b>CHỌN TRẠNG THÁI CHO ĐƠN #{order_id}</b>\n\n"
                     f"Bác chạm vào trạng thái muốn chuyển bên dưới nhé:",
                     reply_markup=menu_keyboard,
@@ -255,7 +255,7 @@ async def handle_order_status_callback(update: Update, context: ContextTypes.DEF
             ]
         )
         try:
-            await query.edit_message_text(
+            await edit_card_text(query,
                 text=f"⚠️ <b>XÁC NHẬN CHUYỂN TRẠNG THÁI</b>\n\n"
                 f"Bác có chắc chắn muốn chuyển đơn <b>#{order_id}</b> sang trạng thái <b>{target_label}</b> không?\n\n"
                 f"<i>(Hành động này sẽ kết thúc xử lý đơn hàng)</i>",
@@ -394,7 +394,7 @@ async def handle_order_action_callback(update: Update, context: ContextTypes.DEF
         await query.answer(text="Đã huỷ thao tác!", show_alert=False)
         context.user_data.pop("action_state", None)
         try:
-            await query.edit_message_text(
+            await edit_card_text(query,
                 "❌ <b>ĐÃ HUỶ THAO TÁC</b>\n<i>Bác có thể tiếp tục chọn các chức năng khác từ menu nhé!</i>",
                 parse_mode="HTML",
             )
@@ -425,7 +425,7 @@ async def handle_order_action_callback(update: Update, context: ContextTypes.DEF
             [[InlineKeyboardButton("❌ Huỷ bỏ thao tác", callback_data="ord_act:cancel")]]
         )
         try:
-            await query.edit_message_text(
+            await edit_card_text(query,
                 text=f"🚚 <b>NHẬP MÃ VẬN ĐƠN CHO ĐƠN #{order_id}</b>\n\n"
                 f"Bác gõ hoặc dán mã vận đơn vào ô chat cho đơn này nhé.\n\n"
                 f"<i>(Thời gian chờ là 5 phút)</i>",
@@ -449,7 +449,7 @@ async def handle_order_action_callback(update: Update, context: ContextTypes.DEF
             [[InlineKeyboardButton("❌ Huỷ bỏ thao tác", callback_data="ord_act:cancel")]]
         )
         try:
-            await query.edit_message_text(
+            await edit_card_text(query,
                 text=f"📷 <b>GỬI THÊM ẢNH CHO ĐƠN #{order_id}</b>\n\n"
                 f"Bác gửi 1 hoặc nhiều ảnh cho đơn này nhé.\n\n"
                 f"<i>(Thời gian chờ là 5 phút)</i>",
@@ -622,17 +622,11 @@ async def handle_order_action_callback(update: Update, context: ContextTypes.DEF
                 return
             order = await get_order_by_id(active_db, order_id)
             if not order:
-                await query.edit_message_text("⚠️ Đơn hàng không tồn tại hoặc đã bị xoá.")
+                await edit_card_text(query, "⚠️ Đơn hàng không tồn tại hoặc đã bị xoá.")
                 return
             card_text = build_shipping_helper_card(order)
             keyboard = build_shipping_helper_keyboard(order)
-            try:
-                await query.edit_message_text(
-                    text=card_text, reply_markup=keyboard, parse_mode="HTML"
-                )
-            except BadRequest as e:
-                if "Message is not modified" not in str(e):
-                    raise
+            await edit_card_text(query, card_text, reply_markup=keyboard)
         return
 
     # 7. Delete order prompt (step 1: confirmation dialog)
@@ -645,7 +639,7 @@ async def handle_order_action_callback(update: Update, context: ContextTypes.DEF
                 return
             order = await get_order_by_id(active_db, order_id)
             if not order:
-                await query.edit_message_text("⚠️ Đơn hàng không tồn tại hoặc đã bị xoá.")
+                await edit_card_text(query, "⚠️ Đơn hàng không tồn tại hoặc đã bị xoá.")
                 return
             cust_name = html.escape(order.customer_name)
             confirm_kb = InlineKeyboardMarkup(
@@ -665,7 +659,7 @@ async def handle_order_action_callback(update: Update, context: ContextTypes.DEF
                 ]
             )
             try:
-                await query.edit_message_text(
+                await edit_card_text(query,
                     text=(
                         f"⚠️ <b>XÁC NHẬN XOÁ ĐƠN HÀNG #{order_id}</b>\n\n"
                         f"Bác có chắc chắn muốn xoá vĩnh viễn đơn hàng của khách <b>{cust_name}</b> không?\n\n"
@@ -706,7 +700,7 @@ async def handle_order_action_callback(update: Update, context: ContextTypes.DEF
                 ]
             )
             try:
-                await query.edit_message_text(
+                await edit_card_text(query,
                     text=(
                         f"🗑️ <b>ĐÃ XOÁ ĐƠN HÀNG #{order_id}</b>\n\n"
                         f"Đơn hàng đã được xoá hoàn toàn khỏi hệ thống."
@@ -729,7 +723,7 @@ async def handle_order_action_callback(update: Update, context: ContextTypes.DEF
                 return
             order = await get_order_by_id(active_db, order_id)
             if not order:
-                await query.edit_message_text("⚠️ Đơn hàng không tồn tại hoặc đã bị xoá.")
+                await edit_card_text(query, "⚠️ Đơn hàng không tồn tại hoặc đã bị xoá.")
                 return
             cust_name = html.escape(order.customer_name or "Khách")
             card_text = (
@@ -739,7 +733,7 @@ async def handle_order_action_callback(update: Update, context: ContextTypes.DEF
             )
             keyboard = build_order_edit_menu_keyboard(order_id)
             try:
-                await query.edit_message_text(
+                await edit_card_text(query,
                     text=card_text, reply_markup=keyboard, parse_mode="HTML"
                 )
             except BadRequest as e:
@@ -762,7 +756,7 @@ async def handle_order_action_callback(update: Update, context: ContextTypes.DEF
                 return
             order = await get_order_by_id(active_db, order_id)
             if not order:
-                await query.edit_message_text("⚠️ Đơn hàng không tồn tại hoặc đã bị xoá.")
+                await edit_card_text(query, "⚠️ Đơn hàng không tồn tại hoặc đã bị xoá.")
                 return
 
             context.user_data["action_state"] = {
@@ -790,7 +784,7 @@ async def handle_order_action_callback(update: Update, context: ContextTypes.DEF
                 ]
             )
             try:
-                await query.edit_message_text(
+                await edit_card_text(query,
                     text=(
                         f"✏️ <b>SỬA {field_label.upper()} - ĐƠN #{order_id}</b>\n\n"
                         f"• <b>Hiện tại:</b> {val_disp}\n"
@@ -827,7 +821,7 @@ async def handle_order_action_callback(update: Update, context: ContextTypes.DEF
                 return
             order = await get_order_by_id(active_db, order_id)
             if not order:
-                await query.edit_message_text("⚠️ Đơn hàng không tồn tại hoặc đã bị xoá.")
+                await edit_card_text(query, "⚠️ Đơn hàng không tồn tại hoặc đã bị xoá.")
                 return
 
             from src.db.reminders import get_reminders_by_order_id
