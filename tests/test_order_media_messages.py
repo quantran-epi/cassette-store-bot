@@ -410,7 +410,43 @@ async def test_edit_card_text_reports_failure_instead_of_raising():
     query = MagicMock()
     query.edit_message_text = AsyncMock(side_effect=BadRequest("chat not found"))
     query.edit_message_caption = AsyncMock(side_effect=BadRequest("chat not found"))
+    query.message = MagicMock(spec=Message, chat_id=11, photo=None)
+    query.bot = _bot()
+    query.answer = AsyncMock()
+
     assert await edit_card_text(query, CARD) is False
+    # The card is re-sent so the button never looks dead.
+    query.bot.send_message.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_uneditable_card_is_resent_so_the_tap_is_never_silent():
+    """Analysed gap: every caller ignores the False return value."""
+    query = MagicMock()
+    query.edit_message_text = AsyncMock(side_effect=BadRequest("message is too old"))
+    query.edit_message_caption = AsyncMock()
+    query.message = MagicMock(spec=Message, chat_id=11, photo=None)
+    query.bot = _bot()
+
+    await edit_card_text(query, CARD)
+
+    query.bot.send_message.assert_awaited_once()
+    assert query.bot.send_message.call_args.kwargs["text"] == CARD
+
+
+@pytest.mark.asyncio
+async def test_uneditable_card_without_chat_falls_back_to_a_visible_alert():
+    query = MagicMock()
+    query.edit_message_text = AsyncMock(side_effect=BadRequest("message is too old"))
+    query.edit_message_caption = AsyncMock()
+    query.message = None
+    query.bot = None
+    query.answer = AsyncMock()
+
+    await edit_card_text(query, CARD)
+
+    query.answer.assert_awaited_once()
+    assert query.answer.call_args.kwargs.get("show_alert") is True
 
 
 def test_bad_request_is_not_treated_as_a_network_blip():

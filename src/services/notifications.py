@@ -246,8 +246,11 @@ async def edit_card_text(
 
     Buttons live on photo cards too (a 1-photo detail), and Telegram answers
     ``edit_message_text`` there with "There is no text in the message to edit". That
-    used to abort the whole handler, so the button looked dead. Returns True when the
-    card was updated, False when Telegram refused (caller can send a fresh message).
+    used to abort the whole handler, so the button looked dead.
+
+    When Telegram refuses the edit outright (message too old, chat gone) the card is
+    re-sent as a fresh message so the tap is never silent — callers ignore the return
+    value, so the fallback has to live here. Returns True when the card was updated.
     """
     from telegram.error import BadRequest
 
@@ -259,7 +262,7 @@ async def edit_card_text(
         if "not modified" in message:
             return True
         if "no text in the message" not in message:
-            # Real failure (chat not found, too old): report it, never abort the handler.
+            await _replace_uneditable_card(query, text, reply_markup, parse_mode)
             return False
     try:
         await query.edit_message_caption(
@@ -269,7 +272,34 @@ async def edit_card_text(
     except BadRequest as exc:
         if "not modified" in str(exc).lower():
             return True
-        return False
+    await _replace_uneditable_card(query, text, reply_markup, parse_mode)
+    return False
+
+
+async def _replace_uneditable_card(
+    query: Any,
+    text: str,
+    reply_markup: InlineKeyboardMarkup | None,
+    parse_mode: str,
+) -> None:
+    """The tapped card cannot be edited: put the content somewhere the user can see it."""
+    from telegram.error import TelegramError
+
+    message = getattr(query, "message", None)
+    chat_id = getattr(message, "chat_id", None)
+    bot = getattr(query, "bot", None)
+    if chat_id and bot is not None:
+        try:
+            await bot.send_message(
+                chat_id=chat_id, text=fit_caption(text), reply_markup=reply_markup, parse_mode=parse_mode
+            )
+            return
+        except TelegramError as exc:
+            logger.warning("Could not re-send card for chat %s: %s", chat_id, exc)
+    try:
+        await query.answer("Bác bấm lại giúp cháu lần nữa nhé!", show_alert=True)
+    except Exception as exc:  # expired query: nothing left to tell the user with
+        logger.debug("Could not notify user about an uneditable card: %s", exc)
 
 
 async def broadcast_to_whitelist(
