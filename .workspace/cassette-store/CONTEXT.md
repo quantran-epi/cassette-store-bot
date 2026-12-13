@@ -2,7 +2,23 @@
 
 **Đọc file này trước khi làm bất cứ gì.** Đây là context chính thức, không phải lịch sử chat.
 
-## Trạng thái (2026-12-13 09:25) — sửa nút "Tạo mã đơn" không phản ứng
+## Trạng thái (2026-12-13 09:29) — thứ tự nút màn Tạo mã đơn + fix nút chết
+
+- **Sếp yêu cầu đổi thứ tự nút** trên card "HỖ TRỢ TẠO MÃ ĐƠN" (`build_shipping_helper_keyboard`,
+  `src/bot/keyboards.py:473`). Thứ tự mới (`a062cbd`), in ra từ code thật:
+  1. `👤 Copy Tên khách` · `📞 Copy SĐT`
+  2. `📍 Copy Địa chỉ`
+  3. `📝 Copy Ghi chú giao hàng`
+  4. `💰 Copy Tiền COD (…)`
+  5. `📦 Copy Hàng hoá (băng cát sét)`
+  6. `🚚 Copy Mã vận đơn` · `🚚 Đổi mã vận đơn`
+  7. `⬅️ Quay lại chi tiết đơn`
+  Test chặn thứ tự trong `tests/test_quick_order_delete_and_shipping.py`.
+- **Sửa nút chết (`77f62c4` + `b700328`):** xem mục dưới.
+- Bot **pid 69855**, `Application started` **2026-12-13 09:29:32**, 0 ERROR.
+  Watcher **pid 68502** ở EOF `46316405 14024`. 773 passed.
+
+## Trạng thái (2026-12-13 09:28) — sửa nút "Tạo mã đơn" không phản ứng
 
 - **Sếp báo:** ở màn CHI TIẾT ĐƠN bấm "Tạo đơn vận chuyển" không có phản ứng gì.
 - **Nguyên nhân gốc (2 tầng):**
@@ -21,8 +37,16 @@
     `edit_card_text` → **mọi nút trên card ảnh đều bấm được** (đổi trạng thái, xoá, nhắc,
     sửa, mở rộng, tạo mã đơn).
 - Verify: tái hiện thật trên Telegram API (`edit_message_text` trên tin ảnh → BadRequest,
-  `edit_message_caption` → OK). `pytest tests -q` → **771 passed**; ruff sạch.
-- Bot **pid 65378**, `Application started` **2026-12-13 09:23:23**, 0 ERROR.
+  `edit_message_caption` → OK). `pytest tests -q` → **773 passed**; ruff sạch.
+- **Rà soát sau (peer bắt):** cả 28 chỗ gọi `edit_card_text` đều bỏ qua giá trị trả về → card
+  không sửa được vẫn im lặng. Sửa `b700328`: fallback nằm ngay trong helper — gửi lại card bằng
+  tin mới, không có chat thì `query.answer(show_alert=True)`. Có 2 test.
+- `logs/incidents.jsonl`: dòng `network_degraded` 09:19 **đã được phân loại lại** bằng 1 dòng
+  `resolved` ghi rõ `misclassified_as: network_degraded` / `actual_class: logic_bug` — để sau
+  này không ai đọc log tưởng mạng hỏng.
+- Tin test repro: đã `delete_message` ngay trong script (`cleaned up` in ra). Telegram không có
+  API liệt kê lịch sử chat nên không kiểm lại được bằng API — chỉ có log của lần chạy.
+- Bot (lúc sửa nút) pid 65378, `Application started` 2026-12-13 09:23:23, 0 ERROR.
   Watcher dựng lại nhiều lần do các dòng `resolved` (nó exit khi thấy dòng mới) —
   hiện **pid 65972** ở EOF `46316405 13262`, không dùng Monitor (luật sếp).
 - `logs/incidents.jsonl`: 17 dòng; dòng `network_degraded` 09:19 đã có `resolved` (do
