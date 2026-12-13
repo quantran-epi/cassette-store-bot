@@ -2,6 +2,35 @@
 
 **Đọc file này trước khi làm bất cứ gì.** Đây là context chính thức, không phải lịch sử chat.
 
+## Trạng thái (2026-12-13 09:25) — sửa nút "Tạo mã đơn" không phản ứng
+
+- **Sếp báo:** ở màn CHI TIẾT ĐƠN bấm "Tạo đơn vận chuyển" không có phản ứng gì.
+- **Nguyên nhân gốc (2 tầng):**
+  1. Chi tiết đơn **có 1 ảnh** gửi bằng `send_photo` → keyboard nằm **trên tin ảnh**.
+     Bấm nút → handler gọi `query.edit_message_text` → Telegram trả
+     `BadRequest: There is no text in the message to edit` (đã tái hiện thật bằng bot thật).
+  2. `BadRequest` **kế thừa `NetworkError`** trong PTB (MRO xác nhận) → `_is_transient_error()`
+     xếp nó là "transient network" → chỉ log WARNING, không incident, không ai biết. Đó là lý do
+     bug im lặng. `error_storm` gom 6 lần/5 phút thành 1 dòng `network_degraded` 09:19.
+- **Sửa (`77f62c4`):**
+  - `src/bot/app.py::_is_transient_error` — `BadRequest` → `False` (lỗi của mình, không phải mạng).
+  - `src/services/notifications.py::edit_card_text()` — sửa text; gặp "no text in the message"
+    thì `edit_message_caption`; "not modified" = thành công; lỗi thật trả `False` thay vì ném
+    (handler không chết).
+  - Mọi `query.edit_message_text(...)` ở `orders.py` (9) + `order_actions.py` (19) đổi sang
+    `edit_card_text` → **mọi nút trên card ảnh đều bấm được** (đổi trạng thái, xoá, nhắc,
+    sửa, mở rộng, tạo mã đơn).
+- Verify: tái hiện thật trên Telegram API (`edit_message_text` trên tin ảnh → BadRequest,
+  `edit_message_caption` → OK). `pytest tests -q` → **771 passed**; ruff sạch.
+- Bot **pid 65378**, `Application started` **2026-12-13 09:23:23**, 0 ERROR.
+  Watcher dựng lại nhiều lần do các dòng `resolved` (nó exit khi thấy dòng mới) —
+  hiện **pid 65972** ở EOF `46316405 13262`, không dùng Monitor (luật sếp).
+- `logs/incidents.jsonl`: 17 dòng; dòng `network_degraded` 09:19 đã có `resolved` (do
+  `error_storm_watch` tự đóng lúc 09:21 sau 125s) + thêm 1 dòng resolved mô tả fix.
+  7 dòng `resolved: false` cũ (2026-12-03→12-06) vẫn nguyên.
+- **Chưa làm:** chưa bấm thử bằng user thật trên Telegram sau restart (cần người thật bấm nút
+  trên 1 đơn có ảnh để xác nhận cuối). Code path đã test + tái hiện thật ở tầng API.
+
 ## Trạng thái (2026-12-12 21:16) — ảnh kèm tin nhắn đơn ĐÃ LIVE
 
 - Chuỗi commit: `3803018` (gửi ảnh) → `1932520` (giữ ảnh tốt) → `ed71f4c` (chống spam)
