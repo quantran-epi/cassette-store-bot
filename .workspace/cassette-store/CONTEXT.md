@@ -2,6 +2,30 @@
 
 **Đọc file này trước khi làm bất cứ gì.** Đây là context chính thức, không phải lịch sử chat.
 
+## Việc ĐANG CHỜ SẾP DUYỆT (KHÔNG được sửa khi chưa duyệt)
+
+**Failover model không ghi DB** — mức độ ảnh hưởng:
+
+- Chỗ sai: `failover_active_model()` (`src/services/llm_probe.py:72`) lấy `db = bot_data.get("db")`,
+  fallback `app_context.db`. Runtime `main.py` gọi `build_application(settings)` với `db=None` →
+  `bot_data["db"]` và `app_context.db` **đều là `None`** → khối `set_setting(db, "active_model_id", …)`
+  bị bỏ qua im lặng (không lỗi, không log).
+- Ai dùng: `llm_model_healthcheck` (job 10 phút, `src/bot/app.py::llm_health_job_callback`), plus
+  nhánh failover trong `extractor.py:445` và `mutation_extractor.py`. Semantics của "matcher":
+  `is_model_unavailable_error()` chỉ nhận 401/403/404 + các marker `not allowed to use model`,
+  `model_not_found`, `insufficient_quota`; timeout/`ReadError` **không** khớp → không failover.
+- Failover hiện ra sao: model sống chết được thay **trong RAM** (`bot_data["active_model_id"]`),
+  log `LLM_FAILOVER_APPLIED`. Nhưng `system_settings.active_model_id` **không đổi** → lần restart
+  sau bot bật lại bằng model cũ. Nếu model cũ vẫn timeout, `llm_model_healthcheck` phải chờ tới
+  ~10 phút mới chuyển lại; trong gap đó đơn có thể trượt (timeout không kích hoạt failover).
+  Admin panel (`admin.py:91`) đọc DB nên hiển thị model sai.
+- Bằng chứng: log 2026-12-12 01:12:40 `LLM_FAILOVER_APPLIED: ocg/deepseek-v4.1-flash -> cc-high`,
+  nhưng DB vẫn `active_model_id = ocg/deepseek-v4.1-flash`, `updated_at = 2026-12-02`.
+  Probe 2026-12-12 20:58: cả 2 model đều trả lời OK → hiện không cấp bách.
+- Cách sửa đề xuất (CHƯA LÀM): trong `failover_active_model`, nếu `db is None` thì mở
+  `get_db_connection(settings.sqlite_db_path)` và ghi trong scope đó; test bằng DB tmp thật.
+  Sửa xong phải restart bot (SIGTERM) để `bot_data` nạp lại từ DB.
+
 ## Trạng thái (2026-12-13 09:29) — thứ tự nút màn Tạo mã đơn + fix nút chết
 
 - **Sếp yêu cầu đổi thứ tự nút** trên card "HỖ TRỢ TẠO MÃ ĐƠN" (`build_shipping_helper_keyboard`,
