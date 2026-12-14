@@ -75,6 +75,18 @@ class ExtractedOrder(BaseModel):
 
         return None
 
+    @field_validator("total_amount", "cod_amount", "deposit_amount", mode="before")
+    @classmethod
+    def null_money_is_zero(cls, v: object) -> object:
+        """An empty field means "not told yet", not "invalid". The model answers null
+        for missing money; rejecting that made a fine answer look like a dead model."""
+        return 0 if v is None else v
+
+    @field_validator("payment_method", mode="before")
+    @classmethod
+    def null_payment_is_cod(cls, v: object) -> object:
+        return "COD" if v is None else v
+
     @field_validator("tapes", mode="before")
     @classmethod
     def normalize_tapes(cls, v: object) -> list:

@@ -413,3 +413,56 @@ async def test_real_llm_result_is_not_flagged_salvage():
 
     assert res is not None
     assert res.salvage_only is False
+
+@pytest.mark.asyncio
+async def test_null_money_fields_do_not_look_like_a_dead_model():
+    """Real 2026-12-14 incident: the model answered correctly with null money fields and
+    the schema rejected it, which triggered failover and an endless model ping-pong."""
+    client = MagicMock()
+    payload = (
+        '{"customer_name": "Anh tú", "customer_phone": null, "shipping_address": null,'
+        ' "items_text": "", "tapes": [], "total_amount": null, "cod_amount": null,'
+        ' "deposit_amount": 0, "payment_method": null, "notes": ""}'
+    )
+    mock_choice = MagicMock()
+    mock_choice.message.content = payload
+    mock_resp = MagicMock()
+    mock_resp.choices = [mock_choice]
+    client.chat.completions.create = AsyncMock(return_value=mock_resp)
+    client.beta.chat.completions.parse = AsyncMock(side_effect=Exception("parse unsupported"))
+
+    res = await extract_order_from_text(client, "m", "Anh tú")
+
+    assert res is not None
+    assert res.customer_name == "Anh tú"
+    assert res.total_amount == 0
+    assert res.payment_method == "COD"
+    assert res.customer_phone is None
+
+@pytest.mark.asyncio
+async def test_failover_retries_once_and_never_ping_pongs_between_two_models():
+    """Two models whose answers both fail schema must not recurse forever."""
+    from src.services import extractor as ex
+    from src.services import llm_probe as probe
+
+    client = MagicMock()
+    client.beta.chat.completions.parse = AsyncMock(side_effect=RuntimeError("dead"))
+    client.chat.completions.create = AsyncMock(side_effect=RuntimeError("dead"))
+
+    failovers = []
+
+    async def _fake_failover(bot_data):
+        failovers.append(1)
+        return "model-b" if len(failovers) % 2 else "model-a"
+
+    original = probe.failover_active_model
+    probe.failover_active_model = _fake_failover
+    try:
+        res = await ex.extract_order_from_text(
+            client, "model-a", "không có số", bot_data={"openai_client": client}
+        )
+    finally:
+        probe.failover_active_model = original
+
+    assert res is None
+    assert len(failovers) == 1, "exactly one failover retry per message"

@@ -365,6 +365,7 @@ async def extract_order_from_text(
     model_id: str,
     text: str,
     bot_data: dict | None = None,
+    _after_failover: bool = False,
 ) -> ExtractedOrder | None:
     """Extract order info using 2-tier fallback strategy (parse -> json_object) with regex fallback.
 
@@ -441,13 +442,18 @@ async def extract_order_from_text(
 
     # Both tiers dead: if the failure looks like a dead model/API key and we have
     # bot_data, fail over to a reachable model and retry once before degrading.
-    if bot_data is not None:
+    # One failover retry per message. Without this guard two models that both answer
+    # with an unusable payload ping-pong forever: each call "fails", fails over,
+    # and recurses. A correct-but-empty answer is not a dead model.
+    if bot_data is not None and not _after_failover:
         from src.services.llm_probe import failover_active_model
 
         new_model = await failover_active_model(bot_data)
         if new_model:
             logger.error("LLM_FAILOVER_RETRY: retrying extraction with %s", new_model)
-            retried = await extract_order_from_text(client, new_model, text, bot_data)
+            retried = await extract_order_from_text(
+                client, new_model, text, bot_data, _after_failover=True
+            )
             if retried:
                 return retried
 
