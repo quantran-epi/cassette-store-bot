@@ -47,3 +47,6 @@ build/
 *.har
 my.vnpost.vn.har
 .claude/skills/coordinator-tele
+
+# Stray files named after a MagicMock path, leaked by a test that opened one
+<MagicMock*
