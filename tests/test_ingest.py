@@ -1537,8 +1537,12 @@ async def test_order_text_without_phone_gets_one_incident_and_a_concrete_example
 
     assert [i["stage"] for i in incidents] == ["text_extraction_no_phone"]
     reply = update.message.reply_text.call_args[0][0]
-    assert "Chị Lan 0901234567" in reply
+    # One question at a time: keep what was said, ask for the phone alone.
+    assert "Chị Lan" in reply
+    assert "SỐ ĐIỆN THOẠI" in reply
+    assert "CHƯA được lưu" in reply
     assert len(context.user_data.get("pending_orders", {})) == 0
+    assert context.user_data["await_phone_draft"]["extracted"]["customer_name"] == "Chị Lan"
 
 @pytest.mark.asyncio
 async def test_status_list_phrase_never_calls_the_llm(test_db, monkeypatch):
@@ -1582,3 +1586,52 @@ async def test_status_claim_typed_as_text_says_it_was_not_saved(test_db, monkeyp
     reply = update.message.reply_text.call_args[0][0]
     assert "chưa lưu" in reply
     assert "chưa phải là nội dung đặt hàng" in reply
+
+@pytest.mark.asyncio
+async def test_sending_only_the_phone_finishes_the_remembered_order(test_db, monkeypatch):
+    """Four tries in four minutes: the user never types the whole order again. After the
+    bot asks for the phone alone, a bare \"0912345678\" completes the saved partial order."""
+
+    context = _order_context(test_db)
+    partial = ExtractedOrder(
+        customer_name="Nguyễn anh tú", shipping_address="Thái Nguyên", total_amount=250000
+    )
+    context.user_data["await_phone_draft"] = {
+        "extracted": partial.model_dump(),
+        "expires_at": 9_999_999_999,
+    }
+
+    update = _text_update("0912345678")
+    monkeypatch.setattr(
+        "src.bot.handlers.ingest.extract_order_from_text",
+        AsyncMock(side_effect=AssertionError("must not re-extract")),
+    )
+
+    await handle_text_order(update, context)
+
+    assert "await_phone_draft" not in context.user_data
+    pending = context.user_data["pending_orders"]
+    assert len(pending) == 1
+    draft = list(pending.values())[0]
+    assert draft["customer_phone"] == "0912345678"
+    assert draft["customer_name"] == "Nguyễn anh tú"
+    assert draft["shipping_address"] == "Thái Nguyên"
+    card = update.message.reply_text.call_args[1]["text"]
+    assert "250.000 đ" in card
+
+@pytest.mark.asyncio
+async def test_phone_prompt_keeps_what_the_user_already_said(test_db):
+    """The ask names the fields already captured, so the user sees nothing was lost."""
+    context = _order_context(test_db)
+    update = _text_update("Nguyễn anh tú thái nguyên")
+    context.user_data["await_phone_draft"] = {
+        "extracted": ExtractedOrder(
+            customer_name="Nguyễn anh tú", shipping_address="thái nguyên"
+        ).model_dump(),
+        "expires_at": 9_999_999_999,
+    }
+
+    await handle_text_order(update, context)
+
+    # A non-phone reply changes nothing: the partial order is still remembered.
+    assert context.user_data["await_phone_draft"]["extracted"]["customer_name"] == "Nguyễn anh tú"

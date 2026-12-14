@@ -25,6 +25,15 @@ USER_NOT_AN_ORDER = (
     "Còn muốn tạo đơn mới, bác nhắn đủ: tên khách + số điện thoại + hàng + tiền.\n"
     "Ví dụ: <code>Chị Lan 0901234567, 2 băng Tuấn Vũ, 250k, giao Hà Nội</code>"
 )
+# One question at a time. Four tries in four minutes showed that a full example sentence
+# is not what an elderly user needs — they need to be told the single thing still missing,
+# remembering what they already said.
+USER_ASK_PHONE = (
+    "Bác đã ghi: <b>{known}</b> — em đã giữ lại ạ.\n"
+    "Còn thiếu mỗi <b>SỐ ĐIỆN THOẠI CỦA KHÁCH</b>.\n"
+    "Bác nhắn cho em số điện thoại thôi, ví dụ: <code>0901234567</code>\n"
+    "Đơn của bác ⚠️ <b>CHƯA được lưu</b> cho tới khi có số điện thoại ạ."
+)
 USER_RETRY_ACTION = (
     "Bác ơi, thao tác vừa rồi chưa xong. Bác bấm lại giúp em một lần nữa nhé!"
 )

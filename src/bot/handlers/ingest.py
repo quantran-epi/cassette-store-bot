@@ -17,8 +17,13 @@ from src.db.customers import get_customer_by_phone
 from src.db.orders import get_customer_order_stats
 from src.models.extractor import ExtractedOrder
 from src.models.mutation import IntentType
-from src.services.extractor import extract_order_from_text
-from src.services.incident import USER_NOT_AN_ORDER, USER_ORDER_NOT_FIXED, USER_RETRY_ORDER
+from src.services.extractor import _find_phone_in_text, extract_order_from_text
+from src.services.incident import (
+    USER_ASK_PHONE,
+    USER_NOT_AN_ORDER,
+    USER_ORDER_NOT_FIXED,
+    USER_RETRY_ORDER,
+)
 from src.services.tape_parser import build_tape_columns
 
 logger = logging.getLogger(__name__)
@@ -229,6 +234,36 @@ def render_preview_card(draft: dict, stats: dict | None = None) -> tuple[str, In
     return text, InlineKeyboardMarkup(keyboard)
 
 
+PHONE_ONLY_ASK_TTL_SECONDS: float = 1800.0
+
+
+def _known_fields_summary(extracted: ExtractedOrder) -> str:
+    """What the user already said, so the one missing field does not restart the order."""
+    parts = [p for p in (extracted.customer_name, extracted.shipping_address) if p]
+    if extracted.items_text:
+        parts.append(extracted.items_text)
+    if extracted.total_amount:
+        parts.append(f"{extracted.total_amount:,} đ".replace(",", "."))
+    return " · ".join(parts)
+
+
+async def _ask_for_phone_only(
+    update: Update, context: ContextTypes.DEFAULT_TYPE, extracted: ExtractedOrder
+) -> None:
+    """Remember the partial order and ask for the phone alone, one question at a time."""
+    if context.user_data is None:
+        await update.message.reply_text(USER_RETRY_ORDER, parse_mode="HTML")
+        return
+    context.user_data["await_phone_draft"] = {
+        "extracted": extracted.model_dump(),
+        "expires_at": time.time() + PHONE_ONLY_ASK_TTL_SECONDS,
+    }
+    known = html.escape(_known_fields_summary(extracted)) or "thông tin vừa rồi"
+    await update.message.reply_text(
+        USER_ASK_PHONE.format(known=known), parse_mode="HTML"
+    )
+
+
 async def process_extracted_order(
     update: Update,
     context: ContextTypes.DEFAULT_TYPE,
@@ -247,7 +282,7 @@ async def process_extracted_order(
                 "Thiếu SĐT khách — không tạo được đơn",
                 raw_text,
             )
-        await update.message.reply_text(USER_RETRY_ORDER, parse_mode="HTML")
+        await _ask_for_phone_only(update, context, extracted)
         return
 
     app_context = context.application.bot_data.get("app_context")
@@ -389,6 +424,21 @@ async def handle_text_order(update: Update, context: ContextTypes.DEFAULT_TYPE) 
             await handle_mutation_flow(update, context, text)
             return
         context.user_data.pop("mutation_state", None)
+
+    # Bot asked for the phone alone after a partial order: take just the number here, so
+    # a senior user is never asked to retype the whole order again.
+    pending = context.user_data.get("await_phone_draft")
+    if pending:
+        if time.time() > pending.get("expires_at", 0):
+            context.user_data.pop("await_phone_draft", None)
+        else:
+            phone = _find_phone_in_text(text)
+            if phone:
+                context.user_data.pop("await_phone_draft", None)
+                restored = ExtractedOrder.model_validate(pending["extracted"])
+                restored.customer_phone = phone
+                await process_extracted_order(update, context, restored, raw_text=text)
+                return
 
     # Check for active preview draft editing session (no timeout - ends on confirm or cancel)
     active_draft_id = context.user_data.get("active_draft_id")
