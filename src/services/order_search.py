@@ -93,6 +93,37 @@ def is_analytics_intent(text: str) -> bool:
     return any(pattern.search(normalized) for pattern in patterns)
 
 
+# Words that make a short message an order or a product question, never a lookup.
+_ORDER_WORDS = (
+    "bang", "cuon", "phoi", "tiền", "tien", "cod", "coc", "cọc", "giao", "ship",
+    "mua", "dat", "đặt", "giá", "gia", "bao nhieu", "bao nhiêu",
+)
+
+def looks_like_name_lookup(text: str) -> bool:
+    """Short name+place text with no digits, e.g. "Nguyễn anh tú thái nguyên".
+
+    Owner's read of the 2026-12-14 session: the user was looking up an existing order
+    and typed the search text straight into the chat instead of pressing Tra cứu đơn.
+    Such text must go to search, not to order extraction (which answers "missing phone").
+    """
+    if any(ch.isdigit() for ch in text):
+        return False
+    normalized = _normalize_intent_text(text)
+    if any(word in normalized for word in _ORDER_WORDS):
+        return False
+    tokens = [t for t in re.split(r"\s+", normalized) if t]
+    substantive = [t for t in tokens if t not in _LOOKUP_FILLERS and len(t) > 1]
+    # Need at least one name-ish token and either a second token or a place word:
+    # "chị Hoa" (1) is too thin, "Nguyễn anh tú thái nguyên" (4) is a lookup.
+    if not substantive:
+        return False
+    return len(substantive) >= 2 and len(substantive) <= 6 and len(normalized) >= 6
+
+_LOOKUP_FILLERS = frozenset(
+    {"anh", "chi", "bac", "ong", "co", "chu", "em", "khach", "cua", "tim", "tra", "cuu",
+     "xem", "thong", "tin", "ten", "dia", "chi", "o", "tai", "ve", "tp", "tinh", "thanh", "pho"}
+)
+
 def is_search_intent(text: str) -> bool:
     """Detect explicit or conversational order queries; phone alone still means create."""
     normalized = _normalize_intent_text(text)

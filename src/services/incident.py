@@ -34,6 +34,11 @@ USER_ASK_PHONE = (
     "Bác nhắn cho em số điện thoại thôi, ví dụ: <code>0901234567</code>\n"
     "Đơn của bác ⚠️ <b>CHƯA được lưu</b> cho tới khi có số điện thoại ạ."
 )
+USER_LOOKS_LIKE_LOOKUP = (
+    "🔍 <i>Có phải bác đang tìm khách này không ạ? "
+    "Nếu đúng bác bấm vào tên bên dưới. Nếu bác muốn tạo đơn mới thì nhắn thêm "
+    "số điện thoại của khách.</i>\n\n"
+)
 USER_RETRY_ACTION = (
     "Bác ơi, thao tác vừa rồi chưa xong. Bác bấm lại giúp em một lần nữa nhé!"
 )

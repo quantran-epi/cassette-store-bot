@@ -1635,3 +1635,49 @@ async def test_phone_prompt_keeps_what_the_user_already_said(test_db):
 
     # A non-phone reply changes nothing: the partial order is still remembered.
     assert context.user_data["await_phone_draft"]["extracted"]["customer_name"] == "Nguyễn anh tú"
+
+@pytest.mark.asyncio
+async def test_name_plus_place_offers_the_matching_customer_instead_of_asking_for_a_phone(
+    test_db, monkeypatch
+):
+    """Owner's read, 2026-12-14: \"Nguyễn anh tú thái nguyên\" was a LOOKUP typed into the
+    chat, not a new order. If that customer exists, show them; only ask for a phone when
+    nobody matches."""
+    from src.db.customers import create_customer
+    from src.models.customer import Customer
+
+    await create_customer(
+        test_db,
+        Customer(
+            name="Nguyễn Anh Tú",
+            phones=["0967888009"],
+            addresses=["tổ 6, phường Đồng Quang, TP. Thái Nguyên"],
+        ),
+    )
+
+    update = _text_update("Nguyễn anh tú thái nguyên")
+    context = _order_context(test_db)
+    monkeypatch.setattr(
+        "src.bot.handlers.ingest.extract_order_from_text",
+        AsyncMock(return_value=ExtractedOrder(customer_name="Nguyễn Anh Tú")),
+    )
+
+    await handle_text_order(update, context)
+
+    sent = update.message.reply_text.call_args[1]["text"]
+    assert "HỒ SƠ KHÁCH HÀNG" in sent and "NGUYỄN ANH TÚ" in sent
+    assert "await_phone_draft" not in context.user_data
+
+@pytest.mark.asyncio
+async def test_name_plus_place_with_no_match_still_asks_for_the_phone(test_db, monkeypatch):
+    update = _text_update("Nguyễn văn không có ai")
+    context = _order_context(test_db)
+    monkeypatch.setattr(
+        "src.bot.handlers.ingest.extract_order_from_text",
+        AsyncMock(return_value=ExtractedOrder(customer_name="Nguyễn văn không có ai")),
+    )
+
+    await handle_text_order(update, context)
+
+    assert "await_phone_draft" in context.user_data
+    assert "SỐ ĐIỆN THOẠI" in update.message.reply_text.call_args[0][0]

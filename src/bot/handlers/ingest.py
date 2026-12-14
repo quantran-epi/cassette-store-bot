@@ -248,20 +248,81 @@ def _known_fields_summary(extracted: ExtractedOrder) -> str:
 
 
 async def _ask_for_phone_only(
-    update: Update, context: ContextTypes.DEFAULT_TYPE, extracted: ExtractedOrder
+    update: Update,
+    context: ContextTypes.DEFAULT_TYPE,
+    extracted: ExtractedOrder,
+    raw_text: str = "",
 ) -> None:
     """Remember the partial order and ask for the phone alone, one question at a time."""
     if context.user_data is None:
         await update.message.reply_text(USER_RETRY_ORDER, parse_mode="HTML")
         return
+    known = html.escape(_known_fields_summary(extracted)) or "thông tin vừa rồi"
+
+    # A short name+place that matches someone in the customer book is almost always a
+    # lookup typed into the chat (owner, 2026-12-14: the user was looking up "Nguyễn Anh
+    # Tú, Thái Nguyên"). Offer that customer and their orders before asking for a phone.
+    if await _offer_matching_customer(update, context, raw_text):
+        return
+
     context.user_data["await_phone_draft"] = {
         "extracted": extracted.model_dump(),
         "expires_at": time.time() + PHONE_ONLY_ASK_TTL_SECONDS,
     }
-    known = html.escape(_known_fields_summary(extracted)) or "thông tin vừa rồi"
     await update.message.reply_text(
         USER_ASK_PHONE.format(known=known), parse_mode="HTML"
     )
+
+
+async def _offer_matching_customer(
+    update: Update, context: ContextTypes.DEFAULT_TYPE, raw_text: str
+) -> bool:
+    """Send the customer chooser when raw_text names a customer we already have."""
+    import uuid
+
+    from src.db.customers import search_customers
+    from src.services.order_search import looks_like_name_lookup
+
+    if not looks_like_name_lookup(raw_text):
+        return False
+
+    app_context = context.application.bot_data.get("app_context")
+    db = getattr(app_context, "db", None) if app_context else context.application.bot_data.get("db")
+    settings = context.application.bot_data.get("settings")
+    db_path = (
+        getattr(settings, "sqlite_db_path", "cassette_store.db")
+        if settings
+        else "cassette_store.db"
+    )
+    db_ctx = nullcontext(db) if db else get_db_connection(db_path)
+    async with db_ctx as active_db:
+        if not active_db:
+            return False
+        matches = await search_customers(active_db, raw_text)
+    if not matches:
+        return False
+
+    from src.bot.handlers.search import (
+        _render_customer_chooser,
+        _render_customer_detail,
+    )
+    from src.services.incident import USER_LOOKS_LIKE_LOOKUP
+
+    search_id = uuid.uuid4().hex[:8]
+    context.user_data.setdefault("customer_searches", {})[search_id] = {
+        "query": raw_text,
+        "ids": [c.id for c in matches],
+    }
+    rendered = (
+        await _render_customer_detail(context, matches[0].id, 1, search_id)
+        if len(matches) == 1
+        else None
+    )
+    text, kb = rendered or _render_customer_chooser(
+        matches, search_id, prefix=USER_LOOKS_LIKE_LOOKUP
+    )
+    await update.message.reply_text(text=text, reply_markup=kb, parse_mode="HTML")
+    return True
 
 
 async def process_extracted_order(
@@ -282,7 +343,7 @@ async def process_extracted_order(
                 "Thiếu SĐT khách — không tạo được đơn",
                 raw_text,
             )
-        await _ask_for_phone_only(update, context, extracted)
+        await _ask_for_phone_only(update, context, extracted, raw_text)
         return
 
     app_context = context.application.bot_data.get("app_context")
