@@ -40,28 +40,6 @@ logger = logging.getLogger(__name__)
 
 ORDER_NAV_PATTERN = re.compile(r"^ord_(dt|pg|v|bk):(.+)$")
 
-# Quick-action labels. The Reply Keyboard sends the label with an emoji prefix
-# ("⏳ Đơn chờ làm"), but users also type it by hand — without the emoji, and with
-# typos like "Đơn chưa làm". Both must run the action, never the order pipeline.
-MENU_ALIASES: dict[str, str] = {
-    "don cho lam": "⏳ Đơn chờ làm",
-    "don chua lam": "⏳ Đơn chờ làm",
-    "don da dong goi": "📦 Đơn đã đóng gói",
-    "don dong goi": "📦 Đơn đã đóng gói",
-    "xem theo ngay": "📋 Xem theo ngày",
-    "sua don": "✏️ Sửa đơn",
-    "tra cuu don": "🔍 Tra cứu đơn",
-    "doi trang thai": "🔄 Đổi trạng thái",
-    "tro giup": "❓ Trợ giúp",
-}
-
-def resolve_menu_action(text: str) -> str | None:
-    """Map a typed quick-action label (any spacing/accents/emoji) to its button label."""
-    from src.db.connection import remove_accents
-
-    key = " ".join(re.sub(r"[^a-z0-9 ]+", " ", remove_accents(text).lower()).split())
-    return MENU_ALIASES.get(key)
-
 
 def _get_active_db_context(context: ContextTypes.DEFAULT_TYPE):
     """Resolve active database connection or create context connection."""
@@ -99,10 +77,8 @@ async def _render_status_list_page(
     return card_text, keyboard
 
 
-async def handle_menu_reply(
-    update: Update, context: ContextTypes.DEFAULT_TYPE, action: str | None = None
-) -> None:
-    """Handle main Reply Keyboard button clicks, and the same labels typed as text."""
+async def handle_menu_reply(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Handle main Reply Keyboard button clicks."""
     if context.user_data:
         context.user_data.pop("action_state", None)
         context.user_data.pop("mutation_state", None)
@@ -112,8 +88,6 @@ async def handle_menu_reply(
         return
 
     text = update.message.text.strip()
-    if action is None:
-        action = resolve_menu_action(text) or text
 
     from src.bot.handlers.vnp_import import handle_vnp_text
 
@@ -122,7 +96,7 @@ async def handle_menu_reply(
 
     now_vn = datetime.now(TZ_VN)
 
-    if action == "⏳ Đơn chờ làm":
+    if text == "⏳ Đơn chờ làm":
         db_ctx = _get_active_db_context(context)
         async with db_ctx as active_db:
             if not active_db:
@@ -140,7 +114,7 @@ async def handle_menu_reply(
             )
         return
 
-    if action == "📦 Đơn đã đóng gói":
+    if text == "📦 Đơn đã đóng gói":
         db_ctx = _get_active_db_context(context)
         async with db_ctx as active_db:
             if not active_db:
@@ -158,7 +132,7 @@ async def handle_menu_reply(
             )
         return
 
-    if action == "📋 Xem theo ngày":
+    if text == "📋 Xem theo ngày":
         keyboard = build_date_picker_keyboard(base_date=now_vn)
         await update.message.reply_text(
             text="📅 <b>CHỌN NGÀY XEM ĐƠN HÀNG</b>\n\nBác chạm vào ngày muốn xem bên dưới nhé:",
@@ -167,7 +141,7 @@ async def handle_menu_reply(
         )
         return
 
-    if action == "✏️ Sửa đơn":
+    if text == "✏️ Sửa đơn":
         context.user_data["mutation_state"] = {"expires_at": time.time() + 300}
         await update.message.reply_text(
             "✏️ <b>SỬA ĐƠN HÀNG</b>\n\n"
@@ -177,19 +151,19 @@ async def handle_menu_reply(
         )
         return
 
-    if action == "🔍 Tra cứu đơn":
+    if text == "🔍 Tra cứu đơn":
         from src.bot.handlers.search import handle_search_menu_reply
 
         await handle_search_menu_reply(update, context)
         return
 
-    if action == "🔄 Đổi trạng thái":
+    if text == "🔄 Đổi trạng thái":
         from src.bot.handlers.bulk_status import start_bulk_status
 
         await start_bulk_status(update, context)
         return
 
-    if action == "❓ Trợ giúp":
+    if text == "❓ Trợ giúp":
         await send_tutorial(update, context, 0, message=update.message)
         return
 

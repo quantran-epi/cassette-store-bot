@@ -748,21 +748,6 @@ def build_application(settings: Settings, db: aiosqlite.Connection | None = None
         group=0,
     )
 
-    # Same actions typed by hand ("Đơn chờ làm", "Đơn chưa làm", …). Without this the
-    # label fell through to order extraction and filed a false missing-phone incident.
-    from telegram.ext.filters import MessageFilter
-
-    from src.bot.handlers.orders import resolve_menu_action
-
-    class _TypedQuickAction(MessageFilter):
-        def filter(self, message):
-            return bool(message.text) and resolve_menu_action(message.text) is not None
-
-    app.add_handler(
-        MessageHandler(_TypedQuickAction(), handle_menu_reply),
-        group=0,
-    )
-
     # Register admin callback query handlers at group 0 (specific patterns first)
     app.add_handler(
         CallbackQueryHandler(

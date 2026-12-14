@@ -2,6 +2,7 @@ import asyncio
 import html
 import json
 import logging
+import re
 import time
 import uuid
 from contextlib import nullcontext
@@ -17,7 +18,7 @@ from src.db.orders import get_customer_order_stats
 from src.models.extractor import ExtractedOrder
 from src.models.mutation import IntentType
 from src.services.extractor import extract_order_from_text
-from src.services.incident import USER_ORDER_NOT_FIXED, USER_RETRY_ORDER
+from src.services.incident import USER_NOT_AN_ORDER, USER_ORDER_NOT_FIXED, USER_RETRY_ORDER
 from src.services.tape_parser import build_tape_columns
 
 logger = logging.getLogger(__name__)
@@ -25,6 +26,35 @@ logger = logging.getLogger(__name__)
 MEDIA_GROUP_DEBOUNCE_SECONDS: float = 0.8
 _MEDIA_GROUP_BUFFERS: dict[str, dict] = {}
 _PROCESSED_MEDIA_GROUPS: dict[str, float] = {}
+
+# Menu-button labels typed by hand. They name an order *list*, never an order itself.
+_STATUS_LIST_PHRASES = frozenset(
+    {
+        "don cho lam",
+        "don chua lam",
+        "don da dong goi",
+        "don da giao",
+        "don da tao don",
+        "don bom hang",
+        "danh sach don",
+        "xem don",
+    }
+)
+
+
+def _looks_like_status_list(text: str) -> bool:
+    """True for a bare status-list phrase with no digits (so no phone and no money).
+
+    Such text can never become an order; running it through the extractor files a
+    false "missing phone" incident and answers the user with no usable guidance.
+    """
+    if any(ch.isdigit() for ch in text):
+        return False
+    from src.db.connection import remove_accents
+
+    key = " ".join(re.sub(r"[^a-z0-9 ]+", " ", remove_accents(text).lower()).split())
+    return key in _STATUS_LIST_PHRASES
+
 
 async def _report_failure(
     update: Update,
@@ -510,6 +540,13 @@ async def handle_text_order(update: Update, context: ContextTypes.DEFAULT_TYPE) 
             return
     elif bulk_state:
         context.user_data.pop("bulk_status", None)
+
+    # A status-list phrase ("Đơn chờ làm") is a menu button, not an order. With no phone,
+    # no money and no goods it can never become one: no LLM call, no incident, just the
+    # guidance the user is missing (and a pointer to the real button that lists orders).
+    if _looks_like_status_list(text):
+        await update.message.reply_text(USER_NOT_AN_ORDER, parse_mode="HTML")
+        return
 
     if not openai_client or not settings:
         logger.error("OpenAI client or settings missing from application data")

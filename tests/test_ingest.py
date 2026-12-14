@@ -1488,6 +1488,31 @@ def _order_context(test_db) -> MagicMock:
     return context
 
 @pytest.mark.asyncio
+async def test_one_message_with_no_phone_files_exactly_one_incident(test_db, monkeypatch):
+    """Owner rule: one failure per message — not text_extraction_no_phone + draft_build_no_phone."""
+    update = _text_update("Đơn chưa làm")
+    context = _order_context(test_db)
+
+    incidents = []
+
+    async def _capture(**kwargs):
+        incidents.append(kwargs)
+
+    monkeypatch.setattr("src.services.incident.report_incident", _capture)
+    monkeypatch.setattr(
+        "src.bot.handlers.ingest.extract_order_from_text",
+        AsyncMock(return_value=ExtractedOrder(customer_name=None, customer_phone=None)),
+    )
+
+    await handle_text_order(update, context)
+
+    # Bare status-list phrase is answered as guidance, never run through the extractor
+    # and never as a quick action (owner: list actions come from the button or search).
+    assert incidents == []
+    assert len(context.user_data.get("pending_orders", {})) == 0
+    assert "Ví dụ" in update.message.reply_text.call_args[0][0]
+
+@pytest.mark.asyncio
 async def test_order_text_without_phone_gets_one_incident_and_a_concrete_example(test_db, monkeypatch):
     """A real order that lacks the phone: one incident, and the reply shows a filled-in example."""
     update = _text_update("Chị Lan 2 băng Tuấn Vũ 250k giao Hà Nội")
@@ -1514,3 +1539,25 @@ async def test_order_text_without_phone_gets_one_incident_and_a_concrete_example
     reply = update.message.reply_text.call_args[0][0]
     assert "Chị Lan 0901234567" in reply
     assert len(context.user_data.get("pending_orders", {})) == 0
+
+@pytest.mark.asyncio
+async def test_status_list_phrase_never_calls_the_llm(test_db, monkeypatch):
+    """Owner: 'Đơn chờ làm' typed as text must NOT open the list (that is the button /
+    Tra cứu đơn). It gets guidance instead, and never hits the gateway."""
+    calls = []
+
+    async def _never(*_a, **_kw):
+        calls.append(1)
+        return None
+
+    update = _text_update("Đơn chờ làm")
+    context = _order_context(test_db)
+    monkeypatch.setattr("src.bot.handlers.ingest.extract_order_from_text", _never)
+
+    await handle_text_order(update, context)
+
+    assert calls == []
+    reply = update.message.reply_text.call_args[0][0]
+    assert "Đơn chờ làm" in reply          # points at the button
+    assert "Tra cứu đơn" in reply          # and at the search feature
+    assert "ĐƠN CHỜ LÀM</b>" not in reply   # but does not run the action

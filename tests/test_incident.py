@@ -79,3 +79,12 @@ def test_missing_phone_reply_shows_a_filled_in_example():
     """A user who keeps re-sending the same text needs an example, not another error."""
     assert "Ví dụ" in incident.USER_RETRY_ORDER
     assert "0901234567" in incident.USER_RETRY_ORDER
+
+def test_not_an_order_reply_is_plain_and_points_at_the_right_button():
+    """Owner's rule: order lists come from the quick-action button or Tra cứu đơn —
+    a typed label gets guidance, never an automatic action."""
+    assert "Ví dụ" in incident.USER_NOT_AN_ORDER
+    assert "Đơn chờ làm" in incident.USER_NOT_AN_ORDER
+    assert "Tra cứu đơn" in incident.USER_NOT_AN_ORDER
+    for word in ("LLM", "model", "timeout", "API", "traceback", "JSON"):
+        assert word.lower() not in incident.USER_NOT_AN_ORDER.lower()
