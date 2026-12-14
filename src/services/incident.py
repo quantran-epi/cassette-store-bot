@@ -12,8 +12,17 @@ INCIDENT_LOG = Path(__file__).resolve().parents[2] / "logs" / "incidents.jsonl"
 # Shown to the user when something failed. Elderly, non-technical readers: no jargon,
 # no error codes, no model names. Always ends with an invitation to try again.
 USER_RETRY_ORDER = (
-    "Bác ơi, tin nhắn đặt hàng vừa rồi chưa vào được máy. "
-    "Bác nhắn lại giúp em một lần nữa nhé, nhớ ghi kèm số điện thoại của khách ạ!"
+    "Bác ơi, đơn vừa rồi còn thiếu số điện thoại của khách nên chưa lưu được. "
+    "Bác nhắn lại giúp em theo mẫu này nhé:\n"
+    "Tên khách + số điện thoại + hàng + tiền.\n"
+    "Ví dụ: <code>Chị Lan 0901234567, 2 băng Tuấn Vũ, 250k, giao Hà Nội</code>"
+)
+USER_NOT_AN_ORDER = (
+    "Bác ơi, tin này chưa phải là một đơn hàng nên em chưa lưu ạ.\n"
+    "Nếu bác muốn tạo đơn mới, bác nhắn đủ giúp em: "
+    "tên khách + số điện thoại + hàng + tiền.\n"
+    "Ví dụ: <code>Chị Lan 0901234567, 2 băng Tuấn Vũ, 250k, giao Hà Nội</code>\n"
+    "Còn muốn xem đơn chờ làm thì bác bấm nút “⏳ Đơn chờ làm” ở dưới màn hình nhé."
 )
 USER_RETRY_ACTION = (
     "Bác ơi, thao tác vừa rồi chưa xong. Bác bấm lại giúp em một lần nữa nhé!"
