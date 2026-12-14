@@ -1,21 +1,19 @@
 ---
-gsd_state_version: "1.0"
+gsd_state_version: 1.0
 milestone: v1.1
-current_phase: 08
-current_phase_name: containerization-kubernetes-deployment
-status: completed
-last_updated: "2026-11-15T04:53:00.963Z"
-last_activity: 2026-11-27
-last_activity_desc: "Completed quick task 261127-qvs: notify ADMIN/SUPER_ADMIN when an order is delivered"
-state_head: 7ead9e1f3e85d35667b128d09fb053876227d804
+milestone_name: milestone
+status: verifying
+last_updated: "2026-12-14T13:20:30.877Z"
+last_activity: "2026-11-27 - Completed quick task 261127-tvu: đổi UI chi tiết đơn với 2 nút trạng thái cố định và nhãn Tạo mã đơn"
 progress:
   total_phases: 8
-  completed_phases: 8
-  total_plans: 19
-  completed_plans: 19
-  percent: 100
-milestone_name: NL Mutation, Telegram Admin, Telegram Backup & Container Deployment
+  completed_phases: 4
+  total_plans: 11
+  completed_plans: 11
+  percent: 50
 stopped_at: Completed Phase 8 execution
+current_phase: 08
+current_phase_name: containerization-kubernetes-deployment
 ---
 
 # Project State

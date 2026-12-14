@@ -1,5 +1,6 @@
 import logging
 import re
+import time
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
@@ -438,6 +439,9 @@ async def extract_order_from_text(
 
     # If extraction succeeded, apply deterministic fallbacks.
     if result:
+        if bot_data is not None:
+            # The model is provably alive: the healthcheck job skips its next probe.
+            bot_data["last_llm_ok_at"] = time.time()
         return _apply_deterministic_fallbacks(result, text)
 
     # Both tiers dead: if the failure looks like a dead model/API key and we have

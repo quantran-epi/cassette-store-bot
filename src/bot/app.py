@@ -114,6 +114,11 @@ async def post_shutdown_cleanup(app: Application) -> None:
 HEARTBEAT_PATH = "/tmp/bot_heartbeat"
 JOB_HEARTBEAT_NAME = "bot_liveness_heartbeat"
 JOB_LLM_HEALTH_NAME = "llm_model_healthcheck"
+# Probing costs a real gateway call (~2.8k tokens). Every 10 minutes was ~400k
+# tokens/day.
+LLM_HEALTHCHECK_INTERVAL_SECONDS = 1800
+# Skip a probe when a real order already proved the model alive recently.
+LLM_HEALTHCHECK_SKIP_SECONDS = 1500
 JOB_STORM_WATCH_NAME = "error_storm_watch"
 
 
@@ -159,6 +164,17 @@ async def llm_health_job_callback(context: ContextTypes.DEFAULT_TYPE) -> None:
 
     logger = logging.getLogger(__name__)
     was_down = bot_data.get("llm_health_down", False)
+
+    # Cheap gate: the model answered a real order recently, so probing it again
+    # only pays gateway tokens for an answer we already know. A down state still
+    # probes, otherwise recovery would never be noticed.
+    last_ok = bot_data.get("last_llm_ok_at", 0.0)
+    idle = time.time() - last_ok
+    if not was_down and idle < LLM_HEALTHCHECK_SKIP_SECONDS:
+        logger.info(
+            "LLM_HEALTHCHECK_SKIPPED: model %s answered %ds ago", current, int(idle)
+        )
+        return
 
     ok, detail = await probe_model_reachability(client, current, timeout=8.0)
     if ok:
@@ -319,7 +335,7 @@ async def error_handler(update: object, context: ContextTypes.DEFAULT_TYPE) -> N
 
 
 def schedule_llm_health_job(app: Application) -> None:
-    """Run a model healthcheck every 10 minutes and self-heal on failure."""
+    """Run a model healthcheck every 30 minutes and self-heal on failure."""
     jq = getattr(app, "job_queue", None)
     if not jq:
         return
@@ -327,7 +343,7 @@ def schedule_llm_health_job(app: Application) -> None:
         job.schedule_removal()
     jq.run_repeating(
         llm_health_job_callback,
-        interval=600,
+        interval=LLM_HEALTHCHECK_INTERVAL_SECONDS,
         first=60,
         name=JOB_LLM_HEALTH_NAME,
     )

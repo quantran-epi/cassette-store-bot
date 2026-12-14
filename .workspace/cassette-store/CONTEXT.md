@@ -2,6 +2,149 @@
 
 **Đọc file này trước khi làm bất cứ gì.** Đây là context chính thức, không phải lịch sử chat.
 
+## Trạng thái (2026-12-14 20:25) — sếp hỏi chi phí healthcheck, ĐANG CHỜ DUYỆT
+
+- Đo thật: `llm_model_healthcheck` = 144 call/ngày, mỗi call **2.824 token** (prompt "hi",
+  max_tokens=1, nhưng 9router overhead → 2.823 prompt token) ⇒ **~407k token/ngày**.
+- `GET /models` trả 200 miễn phí nhưng KHÔNG đủ để phát hiện chết (20:09: timeout lúc sinh chữ,
+  /models vẫn liệt kê model).
+- **Đề xuất chờ sếp duyệt:** `interval` 600→1800s + skip nếu có call LLM OK trong 25 phút qua
+  (`last_llm_ok_at`) ⇒ ~100k token/ngày (giảm ~75%), vẫn phát hiện chết ≤30 phút. Failover
+  on-demand trong `extractor`/`mutation_extractor` vẫn là lưới an toàn chính.
+- Chưa sửa gì. Files liên quan: `src/bot/app.py::schedule_llm_health_job`, `llm_health_job_callback`.
+
+## Trạng thái (2026-12-14 20:15) — failover 20:09 đã giải thích cho sếp
+
+- 20:09:23 healthcheck 10 phút: `ocg/deepseek-v4.1-flash` **timeout 8s** → tự chuyển `cc-high`
+  (RAM). Probe lại 20:14: **cả 2 model OK** (1.2s / 1.4s). Không phải 401/key/model gỡ.
+- 0 incident đơn hàng mới. Bot **pid 98399** (13:48:15), watcher armed.
+- Đã trả lời sếp 4 câu (model gì, cc-high là gì, đã khỏi chưa, ảnh hưởng gì) qua coordinator.
+- **Vẫn treo chờ sếp duyệt:** failover chỉ đổi RAM, không ghi `active_model_id` vào DB
+  (xem mục đầu file "Failover model không ghi DB"). Restart = quay về model cũ.
+
+## Trạng thái (2026-12-14 13:49) — message tra cứu nhầm = NGUYÊN VĂN sếp (`4df2294`)
+
+- Sếp chốt nguyên văn (tele 951667134/135). `USER_LOOKS_LIKE_LOOKUP` (`src/services/incident.py`)
+  giờ đúng từng ký tự:
+  "Có phải bác đang muốn tra cứu thông tin đơn hàng không:
+  🔍 Nếu bác muốn TÌM đơn hàng cũ, bác bấm nút '🔍 Tra cứu đơn' ở dưới màn hình nhé.
+  ✍️ Nếu bác muốn TẠO đơn mới, bác nhắn đủ: tên khách + số điện thoại + hàng + tiền"
+- Phân nhánh trong `_ask_for_phone_only` (`src/bot/handlers/ingest.py`):
+  `looks_like_name_lookup(raw_text)` đúng → nhớ đơn một phần (`await_phone_draft`, 30 phút) rồi
+  gửi đúng message trên, `return`. Sai → hỏi SĐT như cũ (`USER_ASK_PHONE`).
+- KHÔNG auto-search. Test so khớp nguyên văn bằng `==`. **787 passed**, ruff sạch.
+- Bot **pid 98399** (13:48:15). Watcher **pid 98717**. **đã báo user** 8797350555.
+
+## Trạng thái (2026-12-14 13:42) — user đang TRA CỨU, chỉ dẫn bằng lời (`560681a`)
+
+- **Sếp đúng, có bằng chứng DB:** order **#878 "Nguyễn Anh Tú"**, SĐT `0967888009`, địa chỉ
+  "tổ 6, phường Đồng Quang, TP. Thái Nguyên". `order_history` cho thấy user `8797350555` (Thành)
+  tự đổi #878 → `DA_DONG_GOI` lúc 2026-13-12 14:41 — đang theo dõi đơn này. Các text "Anh tú",
+  "Nguyễn anh tú thái nguyên" là chép tên+tỉnh của #878 vào ô chat, không phải tạo đơn mới.
+- **Sếp chốt (`560681a`):** KHÔNG đổi routing, KHÔNG auto-search từ text (huỷ `28dbf6e`).
+  Tra cứu chỉ qua nút. Chỉ thêm lời chỉ dẫn vào reply khi text trông như tra cứu
+  (`USER_LOOKS_LIKE_LOOKUP`): "muốn TÌM đơn cũ → bấm 🔍 Tra cứu đơn; muốn TẠO đơn mới → nhắn đủ
+  tên + SĐT + hàng + tiền". Biểu thức nhận diện: `looks_like_name_lookup()` trong
+  `src/services/order_search.py` (2–6 từ có nghĩa, không số, không có từ khoá đơn hàng).
+- Giữ nguyên: đơn thiếu SĐT nhớ 30 phút + hỏi mỗi SĐT; 1 incident/tin.
+- **787 passed**, ruff sạch. Bot **pid 95154** (13:41:23), watcher **pid 95597**.
+- **đã báo user** 8797350555.
+
+## Trạng thái (2026-12-14 13:06) — nhập đơn 1-câu-hỏi (`abea43d`) + log rác (`cb8dbf9`)
+
+- User `8797350555` gõ 6 lần / 8 phút: "Anh tú" → "Đơn đã tạo" → "Nguyễn anh tú thái nguyên" ×2,
+  lần nào cũng thiếu SĐT.
+- **UX fix `abea43d`:** khi thiếu SĐT, bot giữ đơn một phần 30 phút
+  (`user_data["await_phone_draft"]`) và chỉ hỏi đúng 1 thứ: "Bác đã ghi: {tên · địa chỉ} — còn thiếu
+  mỗi SỐ ĐIỆN THOẠI CỦA KHÁCH… nhắn mỗi số, ví dụ 0901234567". User nhắn `0912345678` →
+  `_find_phone_in_text` → khôi phục `ExtractedOrder` → `process_extracted_order` luôn, KHÔNG gọi LLM
+  lại. Không nhận ra số thì rơi xuống pipeline bình thường (đơn một phần vẫn giữ nguyên).
+- **2 dòng `text_extraction_empty` 13:03:01/13:03:12 KHÔNG phải incident thật** — do chính pytest
+  ghi vào log thật (handler test thiếu stub). Probe gateway thật cùng text: 3.8s, 1 call, 0 failover.
+  Fix `cb8dbf9`: conftest autouse fixture trỏ `incident.INCIDENT_LOG` vào tmp_path cho mọi test.
+  Đã xoá 2 dòng rác + 1 dòng resolved ghi rõ.
+- **785 passed**, ruff sạch. Bot **pid 79511**, `Application started` 2026-12-14 13:03:31.
+- **đã báo user** 8797350555.
+- Re-arm watcher phải chạy 2 lần sau khi append log (lần 1 đọc dòng mới rồi exit; lần 2 mới armed).
+
+## Trạng thái (2026-12-14 13:00) — 2 incident 12:55/12:57 (`5a0802f`, `ea565a8`)
+
+- **"Anh tú" 12:55** — no_phone ĐÚNG (đơn thật thiếu SĐT), reply đã gửi. Lỗi nền: schema từ chối
+  `null` ở `total_amount`/`cod_amount`/`payment_method` → answer đúng bị coi là model chết →
+  **failover ping-pong 7 vòng, 32 call LLM / 60s**. Fix `5a0802f`: validator null→0 / null→"COD";
+  `extract_order_from_text(..., _after_failover=True)` = tối đa 1 retry. Gateway thật: 1 call.
+- **"Đơn đã tạo" 12:57** — user tưởng đã lưu. Fix `ea565a8`: `USER_RETRY_ORDER` mở đầu
+  "❗ ĐƠN CHƯA ĐƯỢC LƯU"; thêm `don da tao` vào `_STATUS_LIST_PHRASES`.
+- **783 passed**, ruff sạch. Bot **pid 77047**, `Application started` 2026-12-14 12:59:08.
+- **đã báo user** 8797350555.
+
+## Trạng thái (2026-12-14 09:03) — SẾP CHỐT CUỐI: revert 36a1d8b (`3403011`)
+
+- **Sếp chốt (tele 951667128-130):** user gõ tay "Đơn chờ làm" là **lỗi nhập**, không phải lỗi
+  code. "Đơn chờ làm / Đơn đã đóng gói PHẢI thông qua quick action hoặc dùng tính năng tra cứu."
+  → **Không route text thành action.**
+- **Trạng thái cuối:**
+  1. `36a1d8b` đã **revert** (`3403011`): bỏ `resolve_menu_action`, bỏ MessageFilter trong `app.py`,
+     `handle_menu_reply` về chữ ký gốc (khớp nguyên văn nhãn có emoji).
+  2. Giữ phần tốt của `3b58692`: **1 incident/tin** (`already_reported=True`) + `USER_RETRY_ORDER`
+     có **ví dụ điền sẵn**.
+  3. Shield `_looks_like_status_list` quay lại (revert khôi phục) — nhưng đổi copy
+     `USER_NOT_AN_ORDER`: hướng dẫn **bấm nút "⏳ Đơn chờ làm"/"📦 Đơn đã đóng gói" hoặc "🔍 Tra cứu đơn"**,
+     KHÔNG chạy action, KHÔNG gọi LLM, KHÔNG incident.
+- **Test:** 3 test mới (1 incident/tin; đơn thiếu SĐT có ví dụ; nhãn danh sách → hướng dẫn nút/tra cứu,
+  không gọi LLM) retarget sang hành vi mới. Test e2e "gõ tay chạy action" đã xoá.
+  **779 passed**, ruff sạch.
+- Bot **pid 91313**, `Application started` 2026-12-14 09:02:38, 0 ERROR. Watcher **pid 91668**, EOF.
+- **đã báo user** 8797350555: bấm nút hoặc Tra cứu đơn, không cần gõ chữ; mẫu đơn mới kèm ví dụ.
+
+## Trạng thái (2026-12-14 08:56) — chẩn đoán quick-action (`36a1d8b`, ĐÃ REVERT)
+
+- **Sếp bác bỏ fix 3b58692:** "Đơn chờ làm, Đơn đóng gói là QUICK ACTION, sao lại đưa vào luồng
+  bóc tách đơn?" — đúng.
+- **Root cause thật:** `handle_menu_reply` (`src/bot/handlers/orders.py`) chỉ so khớp **nguyên văn
+  có emoji** (`text == "⏳ Đơn chờ làm"`). Reply Keyboard gửi đúng nhãn đó nên **bấm nút = OK**.
+  Nhưng gõ tay `Đơn chờ làm` / `Đơn chưa làm` / `don chua lam` **không khớp** → rơi xuống
+  `handle_text_order` → gọi LLM extraction → incident `text_extraction_no_phone`.
+- **Fix `36a1d8b`:**
+  - `resolve_menu_action()` — bảng alias đã chuẩn hoá (bỏ dấu, khoảng trắng, emoji; `chưa làm`→`chờ làm`).
+  - `handle_menu_reply(update, context, action=None)` — nhận action đã resolve; các nhánh so `action`.
+  - MessageHandler thứ 2 dùng `telegram.ext.filters.MessageFilter` route nhãn gõ tay vào đúng action.
+  - **Gỡ shield `_looks_like_status_list` khỏi ingest** (nó che lỗi: chặn quick action thay vì chạy).
+  - `USER_NOT_AN_ORDER` xoá.
+- **Test:** `tests/test_e2e_photo_order_card.py` — 5 biến thể gõ tay qua dispatcher thật: gửi card
+  "ĐƠN CHỜ LÀM", KHÔNG gọi extractor. Tổng **781 passed**, ruff sạch.
+- Bot **pid 87078**, `Application started` 2026-12-14 08:53:53, 0 ERROR. Watcher **pid 87582**, EOF.
+- **đã báo user** 8797350555 (lần 2, lời lẽ mới: nhắn "Đơn chờ làm" là mở danh sách ngay).
+- Lưu ý diff: 3 file `app.py`, `ingest.py`, `orders.py` gốc là **CRLF** — script rewrite dễ đổi
+  thành LF làm diff phình; đã khôi phục CRLF.
+
+## Trạng thái (2026-12-14 08:33) — "Đơn chưa làm" ×3 (chẩn đoán cũ, đã bị sửa bởi mục trên)
+
+- User `8797350555` gõ "Đơn chưa làm" (08:16, 08:19), "Đơn chờ làm" (08:24). Mỗi tin → **2 dòng**
+  incident (`text_extraction_no_phone` + `draft_build_no_phone`) và câu trả lời chung chung
+  "chưa vào được máy" → user không biết thiếu gì, gửi lại y nguyên.
+- Fix 3 tầng:
+  1. `process_extracted_order(..., already_reported=True)` — handler đã ghi incident thì không ghi lần 2.
+  2. `USER_RETRY_ORDER` có **ví dụ điền sẵn** (`Chị Lan 0901234567, 2 băng Tuấn Vũ, 250k, giao Hà Nội`).
+  3. `_looks_like_status_list()` chặn cụm menu không có số ("đơn chờ/chưa làm", "đơn đã đóng gói", …)
+     **trước khi gọi LLM** → trả `USER_NOT_AN_ORDER` (hướng dẫn + chỉ nút "⏳ Đơn chờ làm").
+     Không gọi gateway, không incident.
+- Verify: **779 passed**, ruff sạch. Tests mới: 1 incident/tin, ví dụ trong reply, cụm menu không gọi LLM.
+- Bot **pid 78048**, `Application started` **2026-12-14 08:32:40**. Watcher **pid 78616**, offset EOF.
+- Đã báo user 8797350555 bằng lời đơn giản + ví dụ. Đã append dòng `resolved` cho 3 mốc 08:16/08:19/08:24.
+
+## Trạng thái (2026-12-13 23:55) — session monitor dựng lại
+
+- Bot **pid 29845**, `Application started` **2026-12-13 21:14:35**, 0 ERROR từ đó, getUpdates 200 OK.
+- Watcher incident: **pid 87023** (bash background task), EOF `46316405 14024`, lock `/tmp/cassette-incident.offset.lock`.
+- 0 incident mới hôm nay. Các dòng `resolved: false` cũ (12-03→12-05) là lịch sử, không phải sự cố đang mở.
+- **Chrome khi khởi động KHÔNG phải bot** (sếp hỏi, tin 951667124): plugin `chrome-devtools-mcp`
+  bật scope user → mọi session Claude tự spawn Chrome riêng (`~/.cache/chrome-devtools-mcp`).
+  `main.py`/`src/`/`scripts/` không gọi chrome/browser. Đã tắt plugin **scope project** cho
+  cassette-store (`.claude/settings.json`, gitignored) + kill Chrome automation pid 87490.
+  Project khác vẫn bật scope user; muốn tắt toàn máy: `claude plugin disable chrome-devtools-mcp --scope user`.
+  Đừng dùng Chrome devtools trong project này nữa; screenshot thủ công nếu cần.
+
 ## Việc ĐANG CHỜ SẾP DUYỆT (KHÔNG được sửa khi chưa duyệt)
 
 **Failover model không ghi DB** — mức độ ảnh hưởng:

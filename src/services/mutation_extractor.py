@@ -1,5 +1,6 @@
 import logging
 import re
+import time
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
@@ -203,6 +204,10 @@ async def extract_mutation_delta(
             result = await extract_mutation_delta(
                 client, new_model, text, current_order=current_order
             )
+
+    if result is not None and bot_data is not None:
+        # A real answer proves the model alive; the healthcheck can skip a probe.
+        bot_data["last_llm_ok_at"] = time.time()
 
     return result
 
