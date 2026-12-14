@@ -2,6 +2,19 @@
 
 **Đọc file này trước khi làm bất cứ gì.** Đây là context chính thức, không phải lịch sử chat.
 
+## Trạng thái (2026-12-14 23:25) — mọi LLM call kèm giờ VN (yêu cầu sếp 951667148)
+
+- Commit **94951d9**. `guard_llm_clock()` trong `src/bot/app.py` bọc
+  `chat.completions.create` + `beta.chat.completions.parse` của client dùng chung ⇒ mọi call
+  (hiện tại + tương lai) nối thêm system line
+  `Thời điểm hiện tại: <YYYY-MM-DD HH:MM> (<thứ>) giờ Việt Nam (UTC+7)`.
+- Trước đó thiếu: `intent_router.classify_intent`, `order_search.summarize_search_results`,
+  `milestones.suggest_milestone_template` (+ mutation target search không có thời gian).
+- Test `tests/test_llm_clock.py` (5) gồm test chặn tạo `AsyncOpenAI` ngoài factory.
+  Probe thật: model trả đúng "Thứ 2, 14/12/2026, 23:23". **797 passed**, ruff clean.
+- Restart: pid cũ 84262 → **pid 25528**, `Application started` 23:23:25, 0 ERROR.
+- Watcher arm lại. Còn treo: failover không ghi `active_model_id` xuống DB (chờ sếp).
+
 ## Trạng thái (2026-12-14 21:50) — healthcheck giảm token: ĐÃ LÀM, đã deploy
 
 - Sếp duyệt phương án 1 (951667144). Commit **ad19e83**.
