@@ -261,18 +261,26 @@ async def _ask_for_phone_only(
     known = html.escape(_known_fields_summary(extracted)) or "thông tin vừa rồi"
 
     # Owner's final call, 2026-12-14: searching stays behind the Tra cứu button. A short
-    # name+place typed into the chat gets a gentle pointer at the button, then the phone
-    # question — we never run a search from free text.
+    # name+place typed into the chat is a lookup entered by mistake, so it gets the
+    # owner's exact wording instead of the phone question. The partial order is still
+    # remembered, so a phone number in reply finishes it.
     from src.services.order_search import looks_like_name_lookup
 
-    pointer = "\n\n" + USER_LOOKS_LIKE_LOOKUP if looks_like_name_lookup(raw_text) else ""
+    if looks_like_name_lookup(raw_text):
+        if context.user_data is not None:
+            context.user_data["await_phone_draft"] = {
+                "extracted": extracted.model_dump(),
+                "expires_at": time.time() + PHONE_ONLY_ASK_TTL_SECONDS,
+            }
+        await update.message.reply_text(USER_LOOKS_LIKE_LOOKUP)
+        return
 
     context.user_data["await_phone_draft"] = {
         "extracted": extracted.model_dump(),
         "expires_at": time.time() + PHONE_ONLY_ASK_TTL_SECONDS,
     }
     await update.message.reply_text(
-        USER_ASK_PHONE.format(known=known) + pointer, parse_mode="HTML"
+        USER_ASK_PHONE.format(known=known), parse_mode="HTML"
     )
 
 

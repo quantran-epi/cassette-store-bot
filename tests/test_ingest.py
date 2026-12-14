@@ -1637,22 +1637,9 @@ async def test_phone_prompt_keeps_what_the_user_already_said(test_db):
     assert context.user_data["await_phone_draft"]["extracted"]["customer_name"] == "Nguyễn anh tú"
 
 @pytest.mark.asyncio
-async def test_name_plus_place_points_at_the_search_button_instead_of_searching(
-    test_db, monkeypatch
-):
-    """Owner's final call 2026-12-14: searching stays behind the Tra cứu button. A typed
-    name+place gets the phone question plus a pointer at the button — never a search."""
-    from src.db.customers import create_customer
-    from src.models.customer import Customer
-
-    await create_customer(
-        test_db,
-        Customer(
-            name="Nguyễn Anh Tú",
-            phones=["0967888009"],
-            addresses=["tổ 6, phường Đồng Quang, TP. Thái Nguyên"],
-        ),
-    )
+async def test_name_plus_place_sends_the_owners_exact_lookup_message(test_db, monkeypatch):
+    """Owner's wording (951667134/135), verbatim. No search is run, no phone question."""
+    from src.services.incident import USER_LOOKS_LIKE_LOOKUP
 
     update = _text_update("Nguyễn anh tú thái nguyên")
     context = _order_context(test_db)
@@ -1663,24 +1650,25 @@ async def test_name_plus_place_points_at_the_search_button_instead_of_searching(
 
     await handle_text_order(update, context)
 
-    sent = update.message.reply_text.call_args[0][0]
-    assert "Tra cứu đơn" in sent          # the pointer to the button
-    assert "tạo đơn mới" in sent.lower()
-    assert "SỐ ĐIỆN THOẠI" in sent        # and still asks for what a new order needs
-    assert "HỒ SƠ KHÁCH HÀNG" not in sent  # no search was run
+    assert update.message.reply_text.call_args[0][0] == USER_LOOKS_LIKE_LOOKUP
+    assert USER_LOOKS_LIKE_LOOKUP.startswith(
+        "Có phải bác đang muốn tra cứu thông tin đơn hàng không:"
+    )
+    assert "🔍 Nếu bác muốn TÌM đơn hàng cũ" in USER_LOOKS_LIKE_LOOKUP
+    assert "✍️ Nếu bác muốn TẠO đơn mới" in USER_LOOKS_LIKE_LOOKUP
+    # The partial order is still remembered: replying with a phone finishes it.
+    assert context.user_data["await_phone_draft"]["extracted"]["customer_name"] == "Nguyễn Anh Tú"
 
 @pytest.mark.asyncio
 async def test_name_plus_place_with_no_match_still_asks_for_the_phone(test_db, monkeypatch):
-    update = _text_update("Nguyễn văn không có ai")
+    update = _text_update("Chị Lan băng Tuấn Vũ")
     context = _order_context(test_db)
     monkeypatch.setattr(
         "src.bot.handlers.ingest.extract_order_from_text",
-        AsyncMock(return_value=ExtractedOrder(customer_name="Nguyễn văn không có ai")),
+        AsyncMock(return_value=ExtractedOrder(customer_name="Chị Lan")),
     )
 
     await handle_text_order(update, context)
 
     assert "await_phone_draft" in context.user_data
-    sent = update.message.reply_text.call_args[0][0]
-    assert "SỐ ĐIỆN THOẠI" in sent
-    assert "Tra cứu đơn" in sent
+    assert "SỐ ĐIỆN THOẠI" in update.message.reply_text.call_args[0][0]

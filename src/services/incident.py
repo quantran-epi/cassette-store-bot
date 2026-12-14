@@ -35,8 +35,9 @@ USER_ASK_PHONE = (
     "Đơn của bác ⚠️ <b>CHƯA được lưu</b> cho tới khi có số điện thoại ạ."
 )
 USER_LOOKS_LIKE_LOOKUP = (
-    "🔍 Nếu bác muốn TÌM đơn hàng cũ, bác bấm nút <b>“🔍 Tra cứu đơn”</b> ở dưới màn hình nhé.\n"
-    "✍️ Nếu bác muốn TẠO đơn mới, bác nhắn đủ: tên khách + số điện thoại + hàng + tiền."
+    "Có phải bác đang muốn tra cứu thông tin đơn hàng không:\n"
+    "🔍 Nếu bác muốn TÌM đơn hàng cũ, bác bấm nút '🔍 Tra cứu đơn' ở dưới màn hình nhé.\n"
+    "✍️ Nếu bác muốn TẠO đơn mới, bác nhắn đủ: tên khách + số điện thoại + hàng + tiền"
 )
 USER_RETRY_ACTION = (
     "Bác ơi, thao tác vừa rồi chưa xong. Bác bấm lại giúp em một lần nữa nhé!"
