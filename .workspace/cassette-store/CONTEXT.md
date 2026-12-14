@@ -2,6 +2,18 @@
 
 **Đọc file này trước khi làm bất cứ gì.** Đây là context chính thức, không phải lịch sử chat.
 
+## Trạng thái (2026-12-14 21:50) — healthcheck giảm token: ĐÃ LÀM, đã deploy
+
+- Sếp duyệt phương án 1 (951667144). Commit **ad19e83**.
+- `interval` 600→**1800s** (144→48 lần/ngày); skip probe nếu `bot_data["last_llm_ok_at"]`
+  trong **25 phút** qua và model không ở trạng thái down. Extractor + mutation_extractor
+  đóng dấu `last_llm_ok_at` khi bóc tách thành công.
+- Failover on-demand giữ nguyên. Ước tính **~407k → ~100k token/ngày**.
+- Test: `tests/test_llm_health_skip.py` (5 test). Full suite **792 passed**, ruff clean.
+- Restart: pid cũ 98399 SIGTERM → pid mới **84262**. `Application started` 21:47:00, 0 ERROR.
+  Job chạy lần đầu 21:48:01 probe 9router OK, interval ghi `[0:30:00]`, next 22:18.
+- Còn treo (chờ sếp): failover không ghi `active_model_id` xuống DB.
+
 ## Trạng thái (2026-12-14 20:25) — sếp hỏi chi phí healthcheck, ĐANG CHỜ DUYỆT
 
 - Đo thật: `llm_model_healthcheck` = 144 call/ngày, mỗi call **2.824 token** (prompt "hi",
