@@ -12,7 +12,7 @@ INCIDENT_LOG = Path(__file__).resolve().parents[2] / "logs" / "incidents.jsonl"
 # Shown to the user when something failed. Elderly, non-technical readers: no jargon,
 # no error codes, no model names. Always ends with an invitation to try again.
 USER_RETRY_ORDER = (
-    "Bác ơi, đơn vừa rồi còn thiếu số điện thoại của khách nên chưa lưu được. "
+    "❗ <b>ĐƠN CHƯA ĐƯỢC LƯU</b> ạ — còn thiếu số điện thoại của khách.\n"
     "Bác nhắn lại giúp em theo mẫu này nhé:\n"
     "Tên khách + số điện thoại + hàng + tiền.\n"
     "Ví dụ: <code>Chị Lan 0901234567, 2 băng Tuấn Vũ, 250k, giao Hà Nội</code>"

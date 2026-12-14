@@ -35,6 +35,7 @@ _STATUS_LIST_PHRASES = frozenset(
         "don da dong goi",
         "don da giao",
         "don da tao don",
+        "don da tao",
         "don bom hang",
         "danh sach don",
         "xem don",

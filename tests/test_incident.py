@@ -88,3 +88,8 @@ def test_not_an_order_reply_is_plain_and_points_at_the_right_button():
     assert "Tra cứu đơn" in incident.USER_NOT_AN_ORDER
     for word in ("LLM", "model", "timeout", "API", "traceback", "JSON"):
         assert word.lower() not in incident.USER_NOT_AN_ORDER.lower()
+
+def test_missing_phone_copy_states_the_order_was_not_saved():
+    """User sent "Đơn đã tạo" while nothing was saved; the reply must lead with that."""
+    assert "ĐƠN CHƯA ĐƯỢC LƯU" in incident.USER_RETRY_ORDER
+    assert "số điện thoại" in incident.USER_RETRY_ORDER

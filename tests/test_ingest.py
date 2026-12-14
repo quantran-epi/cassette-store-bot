@@ -1561,3 +1561,24 @@ async def test_status_list_phrase_never_calls_the_llm(test_db, monkeypatch):
     assert "Đơn chờ làm" in reply          # points at the button
     assert "Tra cứu đơn" in reply          # and at the search feature
     assert "ĐƠN CHỜ LÀM</b>" not in reply   # but does not run the action
+
+@pytest.mark.asyncio
+async def test_status_claim_typed_as_text_says_it_was_not_saved(test_db, monkeypatch):
+    """"Đơn đã tạo" typed as text must not reach extraction, and the reply must say plainly
+    that nothing was saved — the user thought the order had gone through."""
+    calls = []
+
+    async def _never(*_a, **_kw):
+        calls.append(1)
+        return None
+
+    update = _text_update("Đơn đã tạo")
+    context = _order_context(test_db)
+    monkeypatch.setattr("src.bot.handlers.ingest.extract_order_from_text", _never)
+
+    await handle_text_order(update, context)
+
+    assert calls == []
+    reply = update.message.reply_text.call_args[0][0]
+    assert "chưa lưu" in reply
+    assert "chưa phải là nội dung đặt hàng" in reply
