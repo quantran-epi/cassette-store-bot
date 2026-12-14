@@ -17,13 +17,6 @@ USER_RETRY_ORDER = (
     "Tên khách + số điện thoại + hàng + tiền.\n"
     "Ví dụ: <code>Chị Lan 0901234567, 2 băng Tuấn Vũ, 250k, giao Hà Nội</code>"
 )
-USER_NOT_AN_ORDER = (
-    "Bác ơi, tin này chưa phải là một đơn hàng nên em chưa lưu ạ.\n"
-    "Nếu bác muốn tạo đơn mới, bác nhắn đủ giúp em: "
-    "tên khách + số điện thoại + hàng + tiền.\n"
-    "Ví dụ: <code>Chị Lan 0901234567, 2 băng Tuấn Vũ, 250k, giao Hà Nội</code>\n"
-    "Còn muốn xem đơn chờ làm thì bác bấm nút “⏳ Đơn chờ làm” ở dưới màn hình nhé."
-)
 USER_RETRY_ACTION = (
     "Bác ơi, thao tác vừa rồi chưa xong. Bác bấm lại giúp em một lần nữa nhé!"
 )
