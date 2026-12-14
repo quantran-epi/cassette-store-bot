@@ -685,6 +685,49 @@ async def startup_sync(app: Application) -> None:
             logging.getLogger(__name__).exception("Startup synchronization failed")
 
 
+def guard_llm_clock(client) -> None:
+    """Make every LLM call carry the current Vietnam wall-clock time.
+
+    Chat messages such as "mai giao" / "chiều nay" are meaningless to a model that
+    does not know today's date, and a call site added later would silently miss the
+    time again. Wrapping both SDK paths here covers every caller, current and future.
+    """
+    completions = client.chat.completions
+    completions.create = _with_clock(completions.create)
+    parse = client.beta.chat.completions.parse
+    client.beta.chat.completions.parse = _with_clock(parse)
+
+
+def _with_clock(call):
+    async def wrapped(*args, **kwargs):
+        messages = kwargs.get("messages")
+        if isinstance(messages, list):
+            # Fresh copy: the caller may reuse its list.
+            messages = list(messages)
+            line = f"Thời điểm hiện tại: {_vn_clock_now()}"
+            index = next(
+                (i for i, m in enumerate(messages) if m.get("role") == "system"), None
+            )
+            if index is None:
+                messages.append({"role": "system", "content": line})
+            else:
+                messages[index] = {
+                    **messages[index],
+                    "content": f"{messages[index].get('content') or ''}\n\n{line}",
+                }
+            kwargs["messages"] = messages
+        return await call(*args, **kwargs)
+
+    return wrapped
+
+
+def _vn_clock_now() -> str:
+    """Exact Vietnam wall-clock line for the prompt, e.g. 2026-12-14 21:55 (Thứ 2)."""
+    now = datetime.now(VN_TZ)
+    weekday = "Chủ Nhật" if now.weekday() == 6 else f"Thứ {now.weekday() + 2}"
+    return f"{now.strftime('%Y-%m-%d %H:%M')} ({weekday}) giờ Việt Nam (UTC+7)"
+
+
 def build_application(settings: Settings, db: aiosqlite.Connection | None = None) -> Application:
     """Build and configure the Telegram Bot Application."""
     app = (
@@ -704,6 +747,7 @@ def build_application(settings: Settings, db: aiosqlite.Connection | None = None
         # latency by 3 and delay the user-facing fallback unnecessarily.
         max_retries=0,
     )
+    guard_llm_clock(openai_client)
     app_context = AppContext(
         settings=settings,
         openai_client=openai_client,
