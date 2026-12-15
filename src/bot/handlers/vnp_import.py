@@ -1,5 +1,6 @@
 """VNPost COD statement upload: per-order accept/reject, then mark orders delivered."""
 
+import asyncio
 import logging
 import time
 from typing import Any
@@ -25,6 +26,7 @@ logger = logging.getLogger(__name__)
 EXCEL_SUFFIXES = (".xls", ".xlsx")
 MAX_UPLOAD_BYTES = 5 * 1024 * 1024
 VNP_STATE_TTL_SECONDS = 1800.0  # 30 minutes
+_BACKGROUND_TASKS: set[asyncio.Task] = set()
 
 _VNP_TEXTS = (
     "✅ Nhận tất cả",
@@ -76,6 +78,20 @@ async def _render(query, state: dict[str, Any]) -> None:
         render_vnp_import_card(state["file_name"], match, _pending_ids(state)),
         build_vnp_import_keyboard(match, _pending_ids(state)),
     )
+
+
+def _start_background(context: ContextTypes.DEFAULT_TYPE, coro) -> None:
+    """Fire-and-forget a coroutine, keeping a strong reference until it finishes.
+
+    PTB's Application.create_task does that; tests pass a plain namespace without it.
+    """
+    application = getattr(context, "application", None)
+    if application is not None and hasattr(application, "create_task"):
+        application.create_task(coro)
+        return
+    task = asyncio.create_task(coro)
+    _BACKGROUND_TASKS.add(task)
+    task.add_done_callback(_BACKGROUND_TASKS.discard)
 
 
 @require_role(UserRole.ADMIN)
@@ -206,7 +222,12 @@ async def handle_vnp_callback(update: Update, context: ContextTypes.DEFAULT_TYPE
 async def _apply(
     context: ContextTypes.DEFAULT_TYPE, state: dict[str, Any], user
 ) -> tuple[list, int]:
-    """Apply accepted orders, broadcast, and return (refreshed orders, rejected count).
+    """Apply accepted orders and return (refreshed orders, rejected count).
+
+    Only the DB write belongs to the answer the user is waiting for. The per-order
+    broadcasts and milestone checks are Telegram round-trips that ran inline before,
+    holding "Nhận tất cả" for a full minute on a real statement; they run after the
+    result card is already on screen.
 
     The DB connection is opened here, not stored in ``user_data``: the handler that
     created the state closes its own ``async with`` block, so any connection kept in
@@ -228,11 +249,27 @@ async def _apply(
             user_id=state.get("user_id"),
             user_name=state.get("user_name"),
         )
-        await _broadcast_delivered(context, db, refreshed, user)
 
     context.user_data.pop("vnp_import", None)
     return refreshed, rejected_count
 
+
+async def _broadcast_pending(context: ContextTypes.DEFAULT_TYPE, refreshed: list, user) -> None:
+    """Send the delivered notices after the confirm card is on screen.
+
+    Runs as a background task: these are per-order Telegram round-trips (albums plus
+    cards) and ran inline before, holding "Nhận tất cả" for a full minute on a real
+    statement. Failures are logged only; the status change is already committed.
+    """
+    if not refreshed:
+        return
+    try:
+        async with _get_active_db_context(context) as db:
+            if not db:
+                return
+            await _broadcast_delivered(context, db, refreshed, user)
+    except Exception:
+        logger.exception("VNPost delivered broadcast failed after confirm")
 
 _VNP_FAILED_TEXT = (
     "⚠️ Cháu chưa cập nhật được các đơn này ạ. Bác bấm lại nút giúp cháu nhé — "
@@ -241,11 +278,10 @@ _VNP_FAILED_TEXT = (
 
 
 async def _finish(query, context: ContextTypes.DEFAULT_TYPE, state: dict[str, Any]) -> None:
-    """Apply the accepted orders and render the result card."""
+    """Apply the accepted orders, show the result card, then broadcast in the background."""
+    user = query.from_user if query else None
     try:
-        refreshed, rejected_count = await _apply(
-            context, state, query.from_user if query else None
-        )
+        refreshed, rejected_count = await _apply(context, state, user)
     except Exception as exc:
         logger.exception("VNPost import apply failed")
         await report_incident(
@@ -267,6 +303,8 @@ async def _finish(query, context: ContextTypes.DEFAULT_TYPE, state: dict[str, An
         render_vnp_done_card(refreshed, rejected_count, state["match"]),
         build_vnp_done_keyboard(),
     )
+    # The card is visible now; the per-order Telegram sends must not hold the user.
+    _start_background(context, _broadcast_pending(context, refreshed, user))
 
 
 async def handle_vnp_text(
@@ -302,6 +340,9 @@ async def handle_vnp_text(
                 reply_markup=build_vnp_done_keyboard(),
                 parse_mode="HTML",
             )
+        _start_background(
+            context, _broadcast_pending(context, refreshed, update.effective_user)
+        )
         return True
     context.user_data.pop("vnp_import", None)
     if message:

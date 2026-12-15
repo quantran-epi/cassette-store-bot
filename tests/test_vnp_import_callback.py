@@ -184,3 +184,72 @@ def _upload_update():
         effective_user=SimpleNamespace(id=5585571794, full_name="Sếp"),
         callback_query=None,
     )
+
+
+async def test_accept_all_shows_the_done_card_before_broadcast_finishes(
+    test_db, side_effects, monkeypatch
+):
+    """Incident 2026-12-15: 11 delivered orders = 68s before the card appeared.
+
+    The per-order broadcasts ran inline; they now run after the card is rendered.
+    """
+    import asyncio
+
+    order_id = await _seed(test_db)
+    async with _db_ctx(test_db) as db:
+        match = await match_statement_codes(db, ["CJ370922614VN"])
+
+    release = asyncio.Event()
+    broadcast_started = asyncio.Event()
+
+    async def slow_broadcast(ctx, db, orders, user):
+        broadcast_started.set()
+        await release.wait()
+
+    monkeypatch.setattr(vnp_import, "_broadcast_delivered", slow_broadcast)
+    monkeypatch.setattr(vnp_import, "_get_active_db_context", lambda ctx: _db_ctx(test_db))
+    context = _context(test_db)
+    context.user_data["vnp_import"] = _state(match, [order_id])
+    query = _FakeQuery()
+
+    await asyncio.wait_for(
+        vnp_import.handle_vnp_callback(
+            SimpleNamespace(callback_query=query, effective_user=SimpleNamespace(id=5585571794)),
+            context,
+        ),
+        timeout=1.0,
+    )
+
+    assert query.edited, "done card must be shown without waiting for broadcasts"
+    assert "ĐÃ CẬP NHẬT 1 ĐƠN" in query.edited[-1]
+    await asyncio.wait_for(broadcast_started.wait(), timeout=1.0)
+    release.set()
+
+
+async def test_broadcast_failure_after_confirm_is_swallowed(
+    test_db, side_effects, monkeypatch
+):
+    order_id = await _seed(test_db)
+    async with _db_ctx(test_db) as db:
+        match = await match_statement_codes(db, ["CJ370922614VN"])
+
+    async def boom(*args, **kwargs):
+        raise RuntimeError("telegram hiccup")
+
+    monkeypatch.setattr(vnp_import, "_broadcast_delivered", boom)
+    monkeypatch.setattr(vnp_import, "_get_active_db_context", lambda ctx: _db_ctx(test_db))
+    context = _context(test_db)
+    state = _state(match, [order_id])
+    state["accepted_ids"] = {order_id}
+    context.user_data["vnp_import"] = state
+
+    await vnp_import._finish(_FakeQuery(), context, state)
+    await asyncio_sleep_0()
+
+    assert (await get_order_by_id(test_db, order_id)).status == OrderStatus.DA_GIAO
+
+
+async def asyncio_sleep_0():
+    import asyncio
+
+    await asyncio.sleep(0)

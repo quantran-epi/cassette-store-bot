@@ -67,13 +67,19 @@ async def apply_delivered(
     user_name: str | None = None,
 ) -> tuple[list[int], list[Order]]:
     """Mark the given orders DA_GIAO; returns (updated ids, refreshed orders)."""
-    updated_ids = await bulk_update_order_status(
-        db,
-        order_ids,
-        OrderStatus.DA_GIAO,
-        user_id=user_id,
-        user_name=user_name,
-    )
+    # bulk_update_order_status handles at most 20 ids per call; a COD statement can
+    # carry more, and silently dropping the rest would leave them undelivered.
+    updated_ids: list[int] = []
+    for start in range(0, len(order_ids), 20):
+        updated_ids.extend(
+            await bulk_update_order_status(
+                db,
+                order_ids[start : start + 20],
+                OrderStatus.DA_GIAO,
+                user_id=user_id,
+                user_name=user_name,
+            )
+        )
     if not updated_ids:
         return [], []
     refreshed: list[Order] = []

@@ -112,3 +112,35 @@ async def test_apply_delivered_marks_only_given_ids(test_db):
     assert refreshed[0].status == OrderStatus.DA_GIAO
     untouched = await get_order_by_id(test_db, ids["CJ370922251VN"])
     assert untouched.status == OrderStatus.DA_TAO_DON
+
+
+async def test_apply_delivered_handles_more_than_twenty_orders(test_db, monkeypatch):
+    """A statement can list >20 matched orders; branch 20-limit must not drop the rest."""
+    from src.db.customers import create_customer
+    from src.db.orders import create_order
+    from src.models.customer import Customer
+    from src.models.order import Order, OrderStatus
+
+    cust = await create_customer(
+        test_db, Customer(name="Khách", phones=["0900000009"], addresses=["Hà Nội"])
+    )
+    ids = []
+    for i in range(25):
+        ids.append(
+            await create_order(
+                test_db,
+                Order(
+                    customer_id=cust,
+                    customer_name="Khách",
+                    customer_phone="0900000009",
+                    shipping_address="Hà Nội",
+                    items_text="Băng",
+                    tracking_code=f"CJ{i:09d}VN",
+                    status=OrderStatus.DA_TAO_DON,
+                ),
+            )
+        )
+
+    updated, refreshed = await apply_delivered(test_db, ids)
+
+    assert len(updated) == 25 and len(refreshed) == 25
