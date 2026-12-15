@@ -271,6 +271,16 @@ async def error_handler(update: object, context: ContextTypes.DEFAULT_TYPE) -> N
 
     exc = context.error
     logger = logging.getLogger(__name__)
+
+    # Tapping a button on an old message makes Telegram reject answerCallbackQuery
+    # because the query id expired. Nothing to fix and nothing to page: the action
+    # itself already ran or was already stale. Log it and stay out of the incident log.
+    if type(exc).__name__ == "BadRequest" and (
+        "Query is too old" in str(exc) or "query id is invalid" in str(exc)
+    ):
+        logger.warning("Ignoring expired callback query: %s", exc)
+        return
+
     logger.error("Unhandled exception in update handler", exc_info=exc)
 
     settings = context.bot_data.get("settings")

@@ -160,3 +160,31 @@ def test_every_written_entry_gets_a_timestamp(tmp_path, monkeypatch):
 
     entry = __import__("json").loads(path.read_text(encoding="utf-8").splitlines()[0])
     assert entry["ts"]
+
+
+@pytest.mark.asyncio
+async def test_expired_callback_query_is_not_an_incident(monkeypatch):
+    """Old-message taps make Telegram reject answerCallbackQuery; that is noise.
+
+    Owner ruled 2026-12-15 21:04 incident on "vnp:all" was just a stale button.
+    """
+    from telegram.error import BadRequest
+
+    filed = []
+    monkeypatch.setattr(
+        "src.services.incident.append_incident_entry", lambda entry: filed.append(entry)
+    )
+    update = MagicMock(spec=Update)
+    update.effective_chat.id = 5585571794
+    update.effective_user.id = 5585571794
+    update.message = None
+    update.callback_query.data = "vnp:all"
+    update.callback_query.answer = AsyncMock()
+
+    await error_handler(
+        update,
+        _context(BadRequest("Query is too old and response timeout expired or query id is invalid")),
+    )
+
+    assert filed == []
+    update.callback_query.answer.assert_not_awaited()
