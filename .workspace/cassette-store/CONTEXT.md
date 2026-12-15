@@ -2,6 +2,22 @@
 
 **Đọc file này trước khi làm bất cứ gì.** Đây là context chính thức, không phải lịch sử chat.
 
+## Trạng thái (2026-12-15 21:24) — 2 việc: callback cũ vnp:all + "Nhận tất cả" chậm
+
+- **Incident 21:04:09 `unhandled_update` BadRequest "Query is too old" (vnp:all, sếp)**:
+  bấm nút trên tin cũ; handler gọi query.answer() báo hết phiên → Telegram trả 400.
+  Không phải lỗi logic, không mất dữ liệu. Fix **2e51045**: `error_handler` bỏ qua
+  BadRequest "Query is too old"/"query id is invalid" (log WARNING, không ghi incident).
+- **Sếp báo "NHẬN TẤT CẢ" mất cả phút (951667180)**: đo log thật 21:03:00–21:04:09:
+  11 đơn DA_GIAO, DB commit xong 21:03:00 nhưng card chỉ hiện 21:04:09 (68s) vì 26 lượt
+  gọi Telegram broadcast từng đơn (sendMediaGroup/sendPhoto/sendMessage/getFile) chạy
+  TUẦN TỰ inline trước khi edit card. Fix **34cd8ea**: `_finish` hiện card ngay sau
+  commit DB, broadcast + milestone chạy background task (cả nút lẫn text "✅ Nhận tất cả");
+  broadcast lỗi chỉ log. Thêm chunk `apply_delivered` mỗi 20 id (bulk_update cắt [:20]).
+  Mô phỏng 11 đơn RTT=0.3s: card 0.62s (trước ~7.2s+); thật kỳ vọng ~1s.
+- Test: 801 passed, ruff clean. Restart pid cũ 25528 → **pid 95749**, Application started
+  21:22:37, 0 ERROR. Watcher đã arm. Còn treo: failover không ghi active_model_id xuống DB.
+
 ## Trạng thái (2026-12-14 23:25) — mọi LLM call kèm giờ VN (yêu cầu sếp 951667148)
 
 - Commit **94951d9**. `guard_llm_clock()` trong `src/bot/app.py` bọc
