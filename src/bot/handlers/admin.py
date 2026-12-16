@@ -159,10 +159,9 @@ async def handle_admin_callback(update: Update, context: ContextTypes.DEFAULT_TY
             return
 
         if data.startswith("adm:fb:list"):
-            query.data = "fb:list"
             from src.bot.handlers.feedback import handle_feedback_callback
 
-            await handle_feedback_callback(update, context)
+            await handle_feedback_callback(update, context, action="list")
             return
 
         if data.startswith("adm:ms:"):

@@ -295,3 +295,17 @@ async def test_ingest_routes_nay_ai_to_feedback_not_order_llm(test_db):
 def test_feedback_module_imports_clean():
     assert fb_mod.STATUS_LABEL["new"]
     assert UserRole.ADMIN
+
+
+@pytest.mark.asyncio
+async def test_admin_menu_feedback_button_opens_list(test_db):
+    """adm:fb:list previously assigned query.data -> AttributeError on real CallbackQuery."""
+    from src.bot.handlers.admin import handle_admin_callback
+
+    await create_feedback(test_db, 55, 55, "Bác", "nội dung góp ý")
+    ctx = _SB(test_db)
+    upd = _cb_update(999, "adm:fb:list")
+    await handle_admin_callback(upd, ctx)
+    args = upd.callback_query.edit_message_text.await_args
+    text = args.kwargs.get("text") or args.args[0]
+    assert "DANH SÁCH GÓP Ý" in text

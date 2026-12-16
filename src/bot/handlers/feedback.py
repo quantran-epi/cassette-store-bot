@@ -258,13 +258,21 @@ async def _safe_answer(query, text: str | None = None, alert: bool = False) -> N
 
 
 @require_role(UserRole.ADMIN)
-async def handle_feedback_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    """Admin callbacks: fb:list, fb:view:<id>, fb:ok:<id>, fb:no:<id>, fb:done:<id>, fb:note:<id>, fb:close."""
+async def handle_feedback_callback(
+    update: Update, context: ContextTypes.DEFAULT_TYPE, action: str | None = None
+) -> None:
+    """Admin callbacks: fb:list, fb:view:<id>, fb:ok:<id>, fb:no:<id>, fb:done:<id>, fb:note:<id>, fb:close.
+
+    ``action="list"`` lets the admin menu (``adm:fb:list``) open the list without
+    mutating the immutable CallbackQuery.data.
+    """
     query = update.callback_query
     user = update.effective_user
-    if not query or not query.data or not user:
+    if not query or not user:
         return
-    data = query.data
+    data = f"fb:{action}" if action else (query.data or "")
+    if not data:
+        return
     await _safe_answer(query)
 
     if data == "fb:close":
