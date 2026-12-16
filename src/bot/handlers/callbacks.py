@@ -39,6 +39,7 @@ from src.db.orders import (
 )
 from src.models.customer import Customer
 from src.models.order import Order, OrderStatus, TapeItem
+from src.services.notifications import safe_edit
 
 logger = logging.getLogger(__name__)
 
@@ -85,7 +86,7 @@ async def handle_order_callback(update: Update, context: ContextTypes.DEFAULT_TY
     pending_orders = context.user_data.get("pending_orders", {})
 
     if draft_id not in pending_orders:
-        await query.edit_message_text("Thao tác hết hạn, bác vui lòng gửi lại tin nhắn nhé!")
+        await safe_edit(query, "Thao tác hết hạn, bác vui lòng gửi lại tin nhắn nhé!")
         return
 
     draft = pending_orders[draft_id]
@@ -95,7 +96,7 @@ async def handle_order_callback(update: Update, context: ContextTypes.DEFAULT_TY
         stats = draft.get("stats")
         preview_text, reply_markup = render_preview_card(draft, stats)
         try:
-            await query.edit_message_text(
+            await safe_edit(query,
                 text=preview_text,
                 reply_markup=reply_markup,
                 parse_mode="HTML",
@@ -118,7 +119,7 @@ async def handle_order_callback(update: Update, context: ContextTypes.DEFAULT_TY
         db_ctx = _get_active_db_context(context)
         async with db_ctx as active_db:
             if not active_db or not customer_id:
-                await query.edit_message_text(
+                await safe_edit(query,
                     "⚠️ Không tìm thấy thông tin khách hàng.",
                     reply_markup=back_kb,
                 )
@@ -126,7 +127,7 @@ async def handle_order_callback(update: Update, context: ContextTypes.DEFAULT_TY
 
             customer = await get_customer_by_id(active_db, customer_id)
             if not customer:
-                await query.edit_message_text(
+                await safe_edit(query,
                     "⚠️ Không tìm thấy hồ sơ khách hàng.",
                     reply_markup=back_kb,
                 )
@@ -151,7 +152,7 @@ async def handle_order_callback(update: Update, context: ContextTypes.DEFAULT_TY
             draft_id=draft_id,
         )
         try:
-            await query.edit_message_text(
+            await safe_edit(query,
                 text=cust_text,
                 reply_markup=cust_markup,
                 parse_mode="HTML",
@@ -175,7 +176,7 @@ async def handle_order_callback(update: Update, context: ContextTypes.DEFAULT_TY
         stats = draft.get("stats")
         preview_text, reply_markup = render_preview_card(draft, stats)
         try:
-            await query.edit_message_text(
+            await safe_edit(query,
                 text=preview_text,
                 reply_markup=reply_markup,
                 parse_mode="HTML",
@@ -191,7 +192,7 @@ async def handle_order_callback(update: Update, context: ContextTypes.DEFAULT_TY
         if context.user_data:
             context.user_data.pop("active_draft_id", None)
             context.user_data.pop("action_state", None)
-        await query.edit_message_text(
+        await safe_edit(query,
             "❌ <b>ĐÃ HUỶ ĐƠN HÀNG</b>\n<i>Đơn nháp đã được huỷ bỏ.</i>",
             parse_mode="HTML",
         )
@@ -213,7 +214,7 @@ async def handle_order_callback(update: Update, context: ContextTypes.DEFAULT_TY
             "<i>(Thời gian chờ là 5 phút)</i>"
         )
         try:
-            await query.edit_message_text(text, reply_markup=cancel_kb, parse_mode="HTML")
+            await safe_edit(query, text, reply_markup=cancel_kb, parse_mode="HTML")
         except BadRequest as e:
             if "Message is not modified" not in str(e):
                 raise
@@ -226,7 +227,7 @@ async def handle_order_callback(update: Update, context: ContextTypes.DEFAULT_TY
         if action == "cf" and not (draft.get("cod_amount") or 0):
             text, reply_markup = render_zero_cod_warning(draft)
             try:
-                await query.edit_message_text(text, reply_markup=reply_markup, parse_mode="HTML")
+                await safe_edit(query, text, reply_markup=reply_markup, parse_mode="HTML")
             except BadRequest as e:
                 if "Message is not modified" not in str(e):
                     raise
@@ -240,9 +241,9 @@ async def handle_order_callback(update: Update, context: ContextTypes.DEFAULT_TY
 
         async def send(msg: str, markup=None, parse_mode=None) -> None:
             if parse_mode:
-                await query.edit_message_text(msg, reply_markup=markup, parse_mode=parse_mode)
+                await safe_edit(query, msg, reply_markup=markup, parse_mode=parse_mode)
             else:
-                await query.edit_message_text(msg, reply_markup=markup)
+                await safe_edit(query, msg, reply_markup=markup)
 
         await persist_draft_order(update, context, draft, send)
 
@@ -446,7 +447,7 @@ async def handle_mutation_callback(
     pending_mutations = context.user_data.get("pending_mutations", {})
 
     if draft_id not in pending_mutations:
-        await query.edit_message_text(
+        await safe_edit(query,
             "⏰ <b>YÊU CẦU SỬA ĐƠN ĐÃ HẾT HẠN (5 phút)</b>\n"
             "<i>Thao tác sửa đơn đã tự động huỷ bỏ để đảm bảo an toàn. Bác vui lòng nhắn lại câu lệnh nhé!</i>",
             reply_markup=None,
@@ -460,7 +461,7 @@ async def handle_mutation_callback(
     if time.time() > draft.get("expires_at", 0):
         oid = draft.get("order_id", "")
         pending_mutations.pop(draft_id, None)
-        await query.edit_message_text(
+        await safe_edit(query,
             f"⏰ <b>YÊU CẦU SỬA ĐƠN ĐÃ HẾT HẠN (5 phút)</b>\n"
             f"<i>Thao tác sửa đơn #{oid} đã tự động huỷ bỏ để đảm bảo an toàn. Bác vui lòng nhắn lại câu lệnh nhé!</i>",
             reply_markup=None,
@@ -472,7 +473,7 @@ async def handle_mutation_callback(
     if action == "ca":
         oid = draft.get("order_id", "")
         pending_mutations.pop(draft_id, None)
-        await query.edit_message_text(
+        await safe_edit(query,
             f"❌ <b>ĐÃ HUỶ YÊU CẦU SỬA ĐƠN</b>\n"
             f"<i>Đơn hàng #{oid} được giữ nguyên, không có thay đổi nào được lưu.</i>",
             reply_markup=None,
@@ -530,7 +531,7 @@ async def handle_mutation_callback(
                     admin_chat_id=getattr(settings, "telegram_super_admin_id", None),
                     user_chat_id=user_id,
                 )
-                await query.edit_message_text(USER_RETRY_ACTION)
+                await safe_edit(query, USER_RETRY_ACTION)
                 return
 
             success, changes, fresh_order = await mutate_order_with_lock(
@@ -579,9 +580,9 @@ async def handle_mutation_callback(
                 vn_dt = to_vn_datetime(fresh_order.created_at) if isinstance(fresh_order.created_at, datetime) else None
                 today_str = vn_dt.strftime("%Y-%m-%d") if vn_dt else ""
                 kb = build_order_detail_keyboard(fresh_order, date_str=today_str, page=1)
-                await query.edit_message_text(conflict_msg, reply_markup=kb, parse_mode="HTML")
+                await safe_edit(query, conflict_msg, reply_markup=kb, parse_mode="HTML")
             else:
-                await query.edit_message_text(conflict_msg, parse_mode="HTML")
+                await safe_edit(query, conflict_msg, parse_mode="HTML")
             return
 
         # Success: edit message in-place to Updated Order Card per D-14
@@ -639,9 +640,9 @@ async def handle_mutation_callback(
                 f"{card_body}"
             )
             kb = build_order_detail_keyboard(fresh_order, date_str=today_str, page=1)
-            await query.edit_message_text(success_card, reply_markup=kb, parse_mode="HTML")
+            await safe_edit(query, success_card, reply_markup=kb, parse_mode="HTML")
         else:
-            await query.edit_message_text(
+            await safe_edit(query,
                 f"✅ <b>ĐÃ CẬP NHẬT THÀNH CÔNG ĐƠN #{order_id}!</b>",
                 parse_mode="HTML",
             )

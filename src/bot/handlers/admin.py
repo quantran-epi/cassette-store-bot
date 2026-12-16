@@ -34,6 +34,7 @@ from src.db.connection import get_db_connection
 from src.db.orders import count_orders_by_date
 from src.db.settings import get_json_setting, get_setting, set_json_setting, set_setting
 from src.services.llm_probe import probe_model_reachability
+from src.services.notifications import safe_edit
 
 logger = logging.getLogger(__name__)
 
@@ -151,7 +152,7 @@ async def handle_admin_callback(update: Update, context: ContextTypes.DEFAULT_TY
         if data == "adm:dash:close":
             await query.answer()
             try:
-                await query.edit_message_text("❌ Đã đóng menu quản trị.")
+                await safe_edit(query, "❌ Đã đóng menu quản trị.")
             except BadRequest as e:
                 if "Message is not modified" not in str(e):
                     raise
@@ -169,7 +170,7 @@ async def handle_admin_callback(update: Update, context: ContextTypes.DEFAULT_TY
             card_text = await render_dashboard_card(context, user_role)
             keyboard = build_admin_main_keyboard(user_role, maintenance_mode=is_maint)
             try:
-                await query.edit_message_text(card_text, reply_markup=keyboard, parse_mode="HTML")
+                await safe_edit(query, card_text, reply_markup=keyboard, parse_mode="HTML")
             except BadRequest as e:
                 if "Message is not modified" not in str(e):
                     raise
@@ -209,7 +210,7 @@ async def handle_admin_callback(update: Update, context: ContextTypes.DEFAULT_TY
             card_text = await render_dashboard_card(context, user_role, db=db)
             keyboard = build_admin_main_keyboard(user_role, maintenance_mode=new_mode)
             try:
-                await query.edit_message_text(card_text, reply_markup=keyboard, parse_mode="HTML")
+                await safe_edit(query, card_text, reply_markup=keyboard, parse_mode="HTML")
             except BadRequest as e:
                 if "Message is not modified" not in str(e):
                     raise
@@ -222,7 +223,7 @@ async def handle_admin_callback(update: Update, context: ContextTypes.DEFAULT_TY
 
             await query.answer()
             try:
-                await query.edit_message_text(
+                await safe_edit(query,
                     "⏳ <b>Đang tạo snapshot và nén dữ liệu cơ sở dữ liệu...</b>",
                     parse_mode="HTML",
                 )
@@ -235,7 +236,7 @@ async def handle_admin_callback(update: Update, context: ContextTypes.DEFAULT_TY
             try:
                 stats = await execute_backup(db)
                 if stats["is_oversized"]:
-                    await query.edit_message_text(
+                    await safe_edit(query,
                         f"⚠️ <b>CẢNH BÁO DUNG LƯỢNG VƯỢT QUÁ 48MB</b>\n"
                         f"File nén: <code>{stats['gz_size'] / (1024*1024):.2f} MB</code> (Giới hạn Telegram: 50MB)\n"
                         f"Đường dẫn file trên server: <code>{stats['gz_path']}</code>",
@@ -261,16 +262,16 @@ async def handle_admin_callback(update: Update, context: ContextTypes.DEFAULT_TY
                 )
 
                 if sent:
-                    await query.edit_message_text("✅ Đã tạo và gửi bản sao lưu thành công!")
+                    await safe_edit(query, "✅ Đã tạo và gửi bản sao lưu thành công!")
                 else:
-                    await query.edit_message_text(
+                    await safe_edit(query,
                         f"❌ Lỗi gửi file qua Telegram sau 3 lần thử.\n"
                         f"Bản sao lưu đã được giữ lại trên máy chủ: <code>{stats['gz_path']}</code>",
                         parse_mode="HTML",
                     )
             except Exception as e:
                 logger.exception("Manual backup failed: %s", e)
-                await query.edit_message_text(f"❌ Quá trình sao lưu thất bại: {html.escape(str(e))}")
+                await safe_edit(query, f"❌ Quá trình sao lưu thất bại: {html.escape(str(e))}")
             return
 
         if data == "adm:bkp:menu":
@@ -284,7 +285,7 @@ async def handle_admin_callback(update: Update, context: ContextTypes.DEFAULT_TY
             )
             keyboard = build_backup_schedule_keyboard(current_time)
             try:
-                await query.edit_message_text(card_text, reply_markup=keyboard, parse_mode="HTML")
+                await safe_edit(query, card_text, reply_markup=keyboard, parse_mode="HTML")
             except BadRequest as e:
                 if "Message is not modified" not in str(e):
                     raise
@@ -310,7 +311,7 @@ async def handle_admin_callback(update: Update, context: ContextTypes.DEFAULT_TY
             )
             keyboard = build_backup_schedule_keyboard(new_time)
             try:
-                await query.edit_message_text(card_text, reply_markup=keyboard, parse_mode="HTML")
+                await safe_edit(query, card_text, reply_markup=keyboard, parse_mode="HTML")
             except BadRequest as e:
                 if "Message is not modified" not in str(e):
                     raise
@@ -336,7 +337,7 @@ async def handle_admin_callback(update: Update, context: ContextTypes.DEFAULT_TY
                 [[InlineKeyboardButton("❌ Huỷ", callback_data="adm:bkp:menu")]]
             )
             try:
-                await query.edit_message_text(card_text, reply_markup=keyboard, parse_mode="HTML")
+                await safe_edit(query, card_text, reply_markup=keyboard, parse_mode="HTML")
             except BadRequest as e:
                 if "Message is not modified" not in str(e):
                     raise
@@ -372,7 +373,7 @@ async def handle_admin_callback(update: Update, context: ContextTypes.DEFAULT_TY
             )
             keyboard = build_whitelist_keyboard(users, current_page=page, total_pages=1)
             try:
-                await query.edit_message_text(card_text, reply_markup=keyboard, parse_mode="HTML")
+                await safe_edit(query, card_text, reply_markup=keyboard, parse_mode="HTML")
             except BadRequest as e:
                 if "Message is not modified" not in str(e):
                     raise
@@ -407,7 +408,7 @@ async def handle_admin_callback(update: Update, context: ContextTypes.DEFAULT_TY
             )
             keyboard = build_whitelist_user_detail_keyboard(target_user, is_root=is_root)
             try:
-                await query.edit_message_text(card_text, reply_markup=keyboard, parse_mode="HTML")
+                await safe_edit(query, card_text, reply_markup=keyboard, parse_mode="HTML")
             except BadRequest as e:
                 if "Message is not modified" not in str(e):
                     raise
@@ -443,7 +444,7 @@ async def handle_admin_callback(update: Update, context: ContextTypes.DEFAULT_TY
                 f"{DIVIDER}"
             )
             try:
-                await query.edit_message_text(card_text, reply_markup=keyboard, parse_mode="HTML")
+                await safe_edit(query, card_text, reply_markup=keyboard, parse_mode="HTML")
             except BadRequest as e:
                 if "Message is not modified" not in str(e):
                     raise
@@ -472,7 +473,7 @@ async def handle_admin_callback(update: Update, context: ContextTypes.DEFAULT_TY
             )
             keyboard = build_whitelist_confirm_delete_keyboard(target_id)
             try:
-                await query.edit_message_text(card_text, reply_markup=keyboard, parse_mode="HTML")
+                await safe_edit(query, card_text, reply_markup=keyboard, parse_mode="HTML")
             except BadRequest as e:
                 if "Message is not modified" not in str(e):
                     raise
@@ -501,7 +502,7 @@ async def handle_admin_callback(update: Update, context: ContextTypes.DEFAULT_TY
                 f"<i>Bấm vào tài khoản bên dưới để xem chi tiết / phân quyền, hoặc thêm mới:</i>"
             )
             try:
-                await query.edit_message_text(card_text, reply_markup=keyboard, parse_mode="HTML")
+                await safe_edit(query, card_text, reply_markup=keyboard, parse_mode="HTML")
             except BadRequest as e:
                 if "Message is not modified" not in str(e):
                     raise
@@ -525,7 +526,7 @@ async def handle_admin_callback(update: Update, context: ContextTypes.DEFAULT_TY
                 [[InlineKeyboardButton("❌ Huỷ", callback_data=f"adm:wl:view:{target_id}")]]
             )
             try:
-                await query.edit_message_text(card_text, reply_markup=keyboard, parse_mode="HTML")
+                await safe_edit(query, card_text, reply_markup=keyboard, parse_mode="HTML")
             except BadRequest as e:
                 if "Message is not modified" not in str(e):
                     raise
@@ -547,7 +548,7 @@ async def handle_admin_callback(update: Update, context: ContextTypes.DEFAULT_TY
                 [[InlineKeyboardButton("❌ Huỷ", callback_data="adm:wl:add_cancel")]]
             )
             try:
-                await query.edit_message_text(card_text, reply_markup=keyboard, parse_mode="HTML")
+                await safe_edit(query, card_text, reply_markup=keyboard, parse_mode="HTML")
             except BadRequest as e:
                 if "Message is not modified" not in str(e):
                     raise
@@ -566,7 +567,7 @@ async def handle_admin_callback(update: Update, context: ContextTypes.DEFAULT_TY
                 f"<i>Bấm vào tài khoản bên dưới để xem chi tiết / phân quyền, hoặc thêm mới:</i>"
             )
             try:
-                await query.edit_message_text(card_text, reply_markup=keyboard, parse_mode="HTML")
+                await safe_edit(query, card_text, reply_markup=keyboard, parse_mode="HTML")
             except BadRequest as e:
                 if "Message is not modified" not in str(e):
                     raise
@@ -605,7 +606,7 @@ async def handle_admin_callback(update: Update, context: ContextTypes.DEFAULT_TY
             )
             keyboard = build_whitelist_user_detail_keyboard(target_user, is_root=False)
             try:
-                await query.edit_message_text(card_text, reply_markup=keyboard, parse_mode="HTML")
+                await safe_edit(query, card_text, reply_markup=keyboard, parse_mode="HTML")
             except BadRequest as e:
                 if "Message is not modified" not in str(e):
                     raise
@@ -631,7 +632,7 @@ async def handle_admin_callback(update: Update, context: ContextTypes.DEFAULT_TY
             )
             keyboard = build_model_switcher_keyboard(available_models, active_model)
             try:
-                await query.edit_message_text(card_text, reply_markup=keyboard, parse_mode="HTML")
+                await safe_edit(query, card_text, reply_markup=keyboard, parse_mode="HTML")
             except BadRequest as e:
                 if "Message is not modified" not in str(e):
                     raise
@@ -655,7 +656,7 @@ async def handle_admin_callback(update: Update, context: ContextTypes.DEFAULT_TY
             )
             keyboard = build_model_delete_keyboard(available_models, active_model)
             try:
-                await query.edit_message_text(card_text, reply_markup=keyboard, parse_mode="HTML")
+                await safe_edit(query, card_text, reply_markup=keyboard, parse_mode="HTML")
             except BadRequest as e:
                 if "Message is not modified" not in str(e):
                     raise
@@ -692,7 +693,7 @@ async def handle_admin_callback(update: Update, context: ContextTypes.DEFAULT_TY
             )
             keyboard = build_model_switcher_keyboard(available_models, active_model)
             try:
-                await query.edit_message_text(card_text, reply_markup=keyboard, parse_mode="HTML")
+                await safe_edit(query, card_text, reply_markup=keyboard, parse_mode="HTML")
             except BadRequest as e:
                 if "Message is not modified" not in str(e):
                     raise
@@ -727,7 +728,7 @@ async def handle_admin_callback(update: Update, context: ContextTypes.DEFAULT_TY
                 )
                 keyboard = build_model_switcher_keyboard(available_models, candidate_model)
                 try:
-                    await query.edit_message_text(card_text, reply_markup=keyboard, parse_mode="HTML")
+                    await safe_edit(query, card_text, reply_markup=keyboard, parse_mode="HTML")
                 except BadRequest as e:
                     if "Message is not modified" not in str(e):
                         raise
@@ -746,7 +747,7 @@ async def handle_admin_callback(update: Update, context: ContextTypes.DEFAULT_TY
                     ]
                 )
                 try:
-                    await query.edit_message_text(card_text, reply_markup=keyboard, parse_mode="HTML")
+                    await safe_edit(query, card_text, reply_markup=keyboard, parse_mode="HTML")
                 except BadRequest as e:
                     if "Message is not modified" not in str(e):
                         raise
@@ -768,7 +769,7 @@ async def handle_admin_callback(update: Update, context: ContextTypes.DEFAULT_TY
                 [[InlineKeyboardButton("❌ Huỷ", callback_data="adm:mdl:input_cancel")]]
             )
             try:
-                await query.edit_message_text(card_text, reply_markup=keyboard, parse_mode="HTML")
+                await safe_edit(query, card_text, reply_markup=keyboard, parse_mode="HTML")
             except BadRequest as e:
                 if "Message is not modified" not in str(e):
                     raise
@@ -792,7 +793,7 @@ async def handle_admin_callback(update: Update, context: ContextTypes.DEFAULT_TY
             )
             keyboard = build_model_switcher_keyboard(available_models, active_model)
             try:
-                await query.edit_message_text(card_text, reply_markup=keyboard, parse_mode="HTML")
+                await safe_edit(query, card_text, reply_markup=keyboard, parse_mode="HTML")
             except BadRequest as e:
                 if "Message is not modified" not in str(e):
                     raise

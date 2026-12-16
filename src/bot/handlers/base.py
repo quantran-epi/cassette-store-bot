@@ -13,6 +13,7 @@ from telegram.ext import ContextTypes
 from src.bot.keyboards import TZ_VN, build_main_menu_reply_keyboard
 from src.bot.tutorial import render_tutorial_page
 from src.db.connection import get_db_connection
+from src.services.notifications import safe_edit
 
 logger = logging.getLogger(__name__)
 
@@ -136,7 +137,7 @@ async def handle_tutorial_callback(update: Update, context: ContextTypes.DEFAULT
         await query.answer()
         text, keyboard = render_tutorial_page(int(m.group(1)))
         try:
-            await query.edit_message_text(text, reply_markup=keyboard, parse_mode="HTML")
+            await safe_edit(query, text, reply_markup=keyboard, parse_mode="HTML")
         except BadRequest as e:
             if "Message is not modified" not in str(e):
                 raise

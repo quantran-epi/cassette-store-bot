@@ -249,15 +249,18 @@ async def test_status_change_edits_text_on_a_text_card():
 
 
 @pytest.mark.asyncio
-async def test_opening_a_detail_with_photos_replaces_the_list_message_with_a_photo_card():
+async def test_opening_a_detail_with_photos_edits_the_tapped_card_in_place():
+    """The tapped success card is edited in place, never replaced or deleted."""
     bot = _bot()
     old = _text_message()
     query = _query(old)
     await edit_or_send_order_card(
         query, bot, CARD, photo_file_ids=["new_photo"], allow_album=True
     )
-    bot.send_photo.assert_awaited_once()
-    old.delete.assert_awaited_once()
+    query.edit_message_text.assert_awaited_once()
+    query.edit_message_caption.assert_not_awaited()
+    bot.send_photo.assert_not_awaited()
+    old.delete.assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -499,3 +502,33 @@ async def test_packing_an_order_with_photos_broadcasts_a_photo_card(test_db, mon
     assert context.bot.send_photo.call_args.kwargs["photo"] == "pack_photo"
     # The card the operator is looking at was refreshed in place, not resent.
     query.edit_message_caption.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_photo_card_edit_rejection_resends_detail_instead_of_vanishing():
+    bot = _bot()
+    query = _query(_photo_message())
+    query.edit_message_caption.side_effect = BadRequest("message can't be edited")
+    await edit_or_send_order_card(query, bot, CARD, photo_file_ids=["f1"], allow_album=True)
+    bot.send_message.assert_awaited_once()
+    query.message.delete.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_safe_edit_on_a_photo_card_edits_caption_then_resends():
+    from src.services.notifications import safe_edit
+
+    query = MagicMock()
+    query.edit_message_text = AsyncMock(
+        side_effect=BadRequest("There is no text in the message to edit")
+    )
+    query.edit_message_caption = AsyncMock()
+    assert await safe_edit(query, CARD) is True
+    query.edit_message_caption.assert_awaited_once()
+
+    query.edit_message_caption.side_effect = BadRequest("message is too old")
+    query.message = MagicMock(spec=Message, chat_id=11, photo=None)
+    bot = _bot()
+    query.get_bot = MagicMock(return_value=bot)
+    assert await safe_edit(query, CARD) is False
+    bot.send_message.assert_awaited_once()

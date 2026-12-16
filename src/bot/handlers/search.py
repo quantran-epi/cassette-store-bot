@@ -31,6 +31,7 @@ from src.db.orders import (
 from src.models.customer import Customer
 from src.models.mutation import IntentType
 from src.models.order import Order
+from src.services.notifications import safe_edit
 from src.services.order_search import (
     SearchResult,
     SearchResultType,
@@ -86,12 +87,9 @@ def _clamp_page(result: SearchResult, page: int) -> int:
 
 
 async def _safe_edit(query, text: str, reply_markup=None) -> None:
-    """Edit a callback message, ignoring Telegram's 'message is not modified' rejection."""
-    try:
-        await query.edit_message_text(text=text, reply_markup=reply_markup, parse_mode="HTML")
-    except BadRequest as e:
-        if "Message is not modified" not in str(e):
-            raise
+    """Edit a callback message whatever its kind; re-send fresh if Telegram refuses."""
+    from src.services.notifications import edit_card_text
+    await edit_card_text(query, text, reply_markup)
 
 
 async def _load_page_orders(
@@ -178,7 +176,7 @@ async def handle_search_cancel_callback(update: Update, context: ContextTypes.DE
     msg = "Đã huỷ tìm kiếm. Bác có thể tiếp tục công việc bình thường nhé!"
     if query:
         try:
-            await query.edit_message_text(text=msg)
+            await safe_edit(query, text=msg)
         except BadRequest as e:
             if "Message is not modified" not in str(e):
                 raise
@@ -656,7 +654,7 @@ async def handle_search_callback(update: Update, context: ContextTypes.DEFAULT_T
         )
         kb = build_search_prompt_keyboard()
         try:
-            await query.edit_message_text(
+            await safe_edit(query,
                 text=prompt_text,
                 reply_markup=kb,
                 parse_mode="HTML",
@@ -675,7 +673,7 @@ async def handle_search_callback(update: Update, context: ContextTypes.DEFAULT_T
         searches = context.user_data.get("searches", {})
         snap = searches.get(search_id)
         if not snap:
-            await query.edit_message_text("⚠️ Kết quả tìm kiếm đã hết hạn. Bác hãy thử tìm lại nhé!")
+            await safe_edit(query, "⚠️ Kết quả tìm kiếm đã hết hạn. Bác hãy thử tìm lại nhé!")
             return
 
         result = snap["result"]
@@ -733,7 +731,7 @@ async def handle_search_callback(update: Update, context: ContextTypes.DEFAULT_T
                 total_pages=total_pages,
             )
         try:
-            await query.edit_message_text(
+            await safe_edit(query,
                 text=card_text,
                 reply_markup=kb,
                 parse_mode="HTML",
@@ -751,7 +749,7 @@ async def handle_search_callback(update: Update, context: ContextTypes.DEFAULT_T
         searches = context.user_data.get("searches", {})
         snap = searches.get(search_id)
         if not snap:
-            await query.edit_message_text("⚠️ Kết quả tìm kiếm đã hết hạn. Bác hãy thử tìm lại nhé!")
+            await safe_edit(query, "⚠️ Kết quả tìm kiếm đã hết hạn. Bác hãy thử tìm lại nhé!")
             return
 
         result = snap["result"]
@@ -763,7 +761,7 @@ async def handle_search_callback(update: Update, context: ContextTypes.DEFAULT_T
                 [[InlineKeyboardButton("🔍 Tìm câu khác", callback_data="sch_new")]]
             )
             try:
-                await query.edit_message_text(text=summary, reply_markup=kb)
+                await safe_edit(query, text=summary, reply_markup=kb)
             except BadRequest as e:
                 if "Message is not modified" not in str(e):
                     raise
@@ -798,7 +796,7 @@ async def handle_search_callback(update: Update, context: ContextTypes.DEFAULT_T
             page_orders=page_orders,
         )
         try:
-            await query.edit_message_text(text=card_text, reply_markup=kb, parse_mode="HTML")
+            await safe_edit(query, text=card_text, reply_markup=kb, parse_mode="HTML")
         except BadRequest as e:
             if "Message is not modified" not in str(e):
                 raise
@@ -823,12 +821,12 @@ async def handle_search_callback(update: Update, context: ContextTypes.DEFAULT_T
         db_ctx = _get_active_db_context(context)
         async with db_ctx as active_db:
             if not active_db:
-                await query.edit_message_text("⚠️ Lỗi cơ sở dữ liệu. Bác vui lòng thử lại sau!")
+                await safe_edit(query, "⚠️ Lỗi cơ sở dữ liệu. Bác vui lòng thử lại sau!")
                 return
 
             order = await get_order_by_id(active_db, order_id)
             if not order:
-                await query.edit_message_text("⚠️ Đơn hàng không tồn tại hoặc đã bị xoá.")
+                await safe_edit(query, "⚠️ Đơn hàng không tồn tại hoặc đã bị xoá.")
                 return
 
             card_text = render_order_detail_card(order)
@@ -842,7 +840,7 @@ async def handle_search_callback(update: Update, context: ContextTypes.DEFAULT_T
                 back_callback_data=back_cb,
             )
             try:
-                await query.edit_message_text(
+                await safe_edit(query,
                     text=card_text,
                     reply_markup=detail_kb,
                     parse_mode="HTML",

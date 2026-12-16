@@ -7,6 +7,7 @@ from telegram.ext import ContextTypes
 from src.bot.keyboards import DIVIDER, TZ_VN, build_logs_keyboard
 from src.bot.logging_handler import RingBufferLogHandler
 from src.bot.security import UserRole, require_role
+from src.services.notifications import safe_edit
 
 
 def _get_log_handler(context: ContextTypes.DEFAULT_TYPE) -> RingBufferLogHandler | None:
@@ -78,7 +79,7 @@ async def handle_logs_callback(update: Update, context: ContextTypes.DEFAULT_TYP
     keyboard = build_logs_keyboard(current_limit=limit, errors_only=errors_only)
 
     try:
-        await query.edit_message_text(card_text, reply_markup=keyboard, parse_mode="HTML")
+        await safe_edit(query, card_text, reply_markup=keyboard, parse_mode="HTML")
     except BadRequest as e:
         if "Message is not modified" not in str(e):
             raise

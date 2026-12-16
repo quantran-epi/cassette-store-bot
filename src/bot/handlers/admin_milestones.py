@@ -40,6 +40,7 @@ from src.services.milestones import (
     get_default_milestone_template,
     suggest_milestone_template,
 )
+from src.services.notifications import safe_edit
 
 logger = logging.getLogger(__name__)
 
@@ -193,25 +194,25 @@ async def handle_milestone_callback(
 
     async with _get_active_db_context(context) as db:
         if not db:
-            await query.edit_message_text("❌ Không thể kết nối cơ sở dữ liệu.")
+            await safe_edit(query, "❌ Không thể kết nối cơ sở dữ liệu.")
             return
 
         if action == "list":
             rules = list(await list_milestone_rules(db))
             card = render_milestone_list_card(rules)
             kb = build_milestone_list_keyboard(rules)
-            await query.edit_message_text(card, reply_markup=kb, parse_mode="HTML")
+            await safe_edit(query, card, reply_markup=kb, parse_mode="HTML")
             return
 
         if action == "view" and len(parts) > 3:
             rule_id = int(parts[3])
             rule = await get_milestone_rule_by_id(db, rule_id)
             if not rule:
-                await query.edit_message_text("❌ Không tìm thấy mốc này.")
+                await safe_edit(query, "❌ Không tìm thấy mốc này.")
                 return
             card = await render_milestone_detail_card(db, rule)
             kb = build_milestone_detail_keyboard(rule)
-            await query.edit_message_text(card, reply_markup=kb, parse_mode="HTML")
+            await safe_edit(query, card, reply_markup=kb, parse_mode="HTML")
             return
 
         if action == "toggle" and len(parts) > 3:
@@ -221,7 +222,7 @@ async def handle_milestone_callback(
             if rule:
                 card = await render_milestone_detail_card(db, rule)
                 kb = build_milestone_detail_keyboard(rule)
-                await query.edit_message_text(card, reply_markup=kb, parse_mode="HTML")
+                await safe_edit(query, card, reply_markup=kb, parse_mode="HTML")
             return
 
         if action == "effect" and len(parts) > 3:
@@ -232,13 +233,13 @@ async def handle_milestone_callback(
                 await update_milestone_rule(db, rule)
                 card = await render_milestone_detail_card(db, rule)
                 kb = build_milestone_detail_keyboard(rule)
-                await query.edit_message_text(card, reply_markup=kb, parse_mode="HTML")
+                await safe_edit(query, card, reply_markup=kb, parse_mode="HTML")
             return
 
         if action == "delprompt" and len(parts) > 3:
             rule_id = int(parts[3])
             kb = build_milestone_confirm_delete_keyboard(rule_id)
-            await query.edit_message_text(
+            await safe_edit(query,
                 f"⚠️ <b>Bạn có chắc chắn muốn xoá mốc #{rule_id}?</b>\n"
                 f"{DIVIDER}\n"
                 "Toàn bộ lịch sử kích hoạt của mốc này cũng sẽ bị xoá.",
@@ -253,7 +254,7 @@ async def handle_milestone_callback(
             rules = list(await list_milestone_rules(db))
             card = render_milestone_list_card(rules)
             kb = build_milestone_list_keyboard(rules)
-            await query.edit_message_text(
+            await safe_edit(query,
                 f"✅ Đã xoá mốc #{rule_id}.\n\n" + card,
                 reply_markup=kb,
                 parse_mode="HTML",
@@ -273,7 +274,7 @@ async def handle_milestone_callback(
             cancel_kb = InlineKeyboardMarkup(
                 [[InlineKeyboardButton("❌ Huỷ sửa", callback_data=f"adm:ms:view:{rule_id}")]]
             )
-            await query.edit_message_text(
+            await safe_edit(query,
                 f"✏️ <b>SỬA NỘI DUNG LỜI CHÚC CHO MỐC #{rule_id}</b>\n"
                 f"{DIVIDER}\n"
                 f"<i>Nội dung hiện tại:</i>\n{rule.message_template}\n\n"
@@ -288,7 +289,7 @@ async def handle_milestone_callback(
         if action == "add" and len(parts) > 3 and parts[3] == "period":
             context.user_data["milestone_draft"] = {}
             kb = build_milestone_period_keyboard()
-            await query.edit_message_text(
+            await safe_edit(query,
                 "🎯 <b>TẠO MỐC CHÚC MỪNG MỚI (Bước 1/4)</b>\n"
                 f"{DIVIDER}\n"
                 "Bác muốn thiết lập mốc này tính theo chu kỳ nào?",
@@ -305,7 +306,7 @@ async def handle_milestone_callback(
             if sub == "period":
                 draft["period"] = MilestonePeriod(val)
                 kb = build_milestone_target_type_keyboard()
-                await query.edit_message_text(
+                await safe_edit(query,
                     "🎯 <b>TẠO MỐC CHÚC MỪNG MỚI (Bước 2/4)</b>\n"
                     f"{DIVIDER}\n"
                     f"• Chu kỳ: <b>{PERIOD_NAMES.get(draft['period'], val)}</b>\n\n"
@@ -323,7 +324,7 @@ async def handle_milestone_callback(
                     if draft["target_type"] == MilestoneTargetType.ORDER_COUNT
                     else "Doanh thu tiền"
                 )
-                await query.edit_message_text(
+                await safe_edit(query,
                     "🎯 <b>TẠO MỐC CHÚC MỪNG MỚI (Bước 3/4)</b>\n"
                     f"{DIVIDER}\n"
                     f"• Chu kỳ: <b>{PERIOD_NAMES.get(draft.get('period'), '')}</b>\n"
@@ -337,7 +338,7 @@ async def handle_milestone_callback(
             if sub == "cond":
                 if val == "back":
                     kb = build_milestone_target_type_keyboard()
-                    await query.edit_message_text(
+                    await safe_edit(query,
                         "🎯 <b>TẠO MỐC CHÚC MỪNG MỚI (Bước 2/4)</b>\n"
                         f"{DIVIDER}\n"
                         "Bác muốn đặt chỉ tiêu theo <b>Số lượng đơn</b> hay <b>Doanh thu tiền</b>?",
@@ -361,7 +362,7 @@ async def handle_milestone_callback(
                     if t_type == MilestoneTargetType.ORDER_COUNT
                     else "số tiền (VD: 10tr, 50.000.000)"
                 )
-                await query.edit_message_text(
+                await safe_edit(query,
                     "🎯 <b>TẠO MỐC CHÚC MỪNG MỚI (Bước 4/4)</b>\n"
                     f"{DIVIDER}\n"
                     f"Bác hãy chọn nhanh con số bên dưới, hoặc <b>gõ chat trực tiếp</b> {type_desc}:",
@@ -373,7 +374,7 @@ async def handle_milestone_callback(
             if sub == "val":
                 if val == "back":
                     kb = build_milestone_condition_keyboard()
-                    await query.edit_message_text(
+                    await safe_edit(query,
                         "🎯 <b>TẠO MỐC CHÚC MỪNG MỚI (Bước 3/4)</b>\n"
                         f"{DIVIDER}\n"
                         "Bác muốn tính theo đơn nào?",
@@ -405,7 +406,7 @@ async def handle_milestone_callback(
                 cancel_kb = InlineKeyboardMarkup(
                     [[InlineKeyboardButton("❌ Huỷ", callback_data="adm:ms:list")]]
                 )
-                await query.edit_message_text(
+                await safe_edit(query,
                     "✏️ <b>TỰ SOẠN LỜI CHÚC CHO MỐC NÀY</b>\n"
                     f"{DIVIDER}\n"
                     "👉 <b>Mời bác gõ nội dung lời chúc vào chat:</b>\n"
@@ -441,7 +442,7 @@ async def handle_milestone_callback(
                     + (await render_milestone_detail_card(db, created_rule) if created_rule else "")
                 )
                 kb = build_milestone_detail_keyboard(created_rule) if created_rule else build_milestone_list_keyboard([])
-                await query.edit_message_text(card, reply_markup=kb, parse_mode="HTML")
+                await safe_edit(query, card, reply_markup=kb, parse_mode="HTML")
                 return
 
 
@@ -476,7 +477,7 @@ async def _show_wizard_template_choice(
     """Generate or retrieve template suggestion and display to admin with typing feedback."""
     if query:
         try:
-            await query.edit_message_text(
+            await safe_edit(query,
                 "⏳ <b>Đang soạn thảo lời chúc mừng...</b>\n<i>Vui lòng đợi giây lát...</i>",
                 parse_mode="HTML",
             )
@@ -531,7 +532,7 @@ async def _show_wizard_template_choice(
     )
     if query:
         try:
-            await query.edit_message_text(text, reply_markup=kb, parse_mode="HTML")
+            await safe_edit(query, text, reply_markup=kb, parse_mode="HTML")
             if force_ai:
                 await query.answer("✨ Đã tạo mẫu lời chúc mới!", show_alert=False)
         except BadRequest as e:

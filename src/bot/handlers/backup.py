@@ -22,6 +22,7 @@ from src.services.backup import (
     send_backup_document,
     stage_restore_archive,
 )
+from src.services.notifications import safe_edit
 
 logger = logging.getLogger(__name__)
 
@@ -210,7 +211,7 @@ async def handle_restore_callback(update: Update, context: ContextTypes.DEFAULT_
     if not pending or time.time() > pending.get("expires_at", 0):
         _cleanup_restore_state(context)
         await query.answer()
-        await query.edit_message_text(
+        await safe_edit(query,
             "⌛ Yêu cầu khôi phục đã hết hạn hoặc đã được xử lý. Vui lòng gửi lại file backup."
         )
         return
@@ -218,7 +219,7 @@ async def handle_restore_callback(update: Update, context: ContextTypes.DEFAULT_
     if token != pending.get("token"):
         # Stale button from an older upload — do not touch the newer pending file.
         await query.answer()
-        await query.edit_message_text(
+        await safe_edit(query,
             "⌛ Nút này thuộc lần tải file cũ. Vui lòng dùng nút của file mới nhất."
         )
         return
@@ -226,7 +227,7 @@ async def handle_restore_callback(update: Update, context: ContextTypes.DEFAULT_
     if action == "adm:rst:cancel":
         await query.answer()
         _cleanup_restore_state(context)
-        await query.edit_message_text(
+        await safe_edit(query,
             "❌ Đã huỷ khôi phục. Dữ liệu hiện tại được giữ nguyên."
         )
         return
@@ -243,14 +244,14 @@ async def handle_restore_callback(update: Update, context: ContextTypes.DEFAULT_
     if not db_path or db_path == ":memory:":
         await query.answer()
         _cleanup_restore_state(context)
-        await query.edit_message_text(
+        await safe_edit(query,
             "❌ Không xác định được đường dẫn database để khôi phục."
         )
         return
 
     await query.answer()
     try:
-        await query.edit_message_text("⏳ Đang khôi phục dữ liệu...")
+        await safe_edit(query, "⏳ Đang khôi phục dữ liệu...")
     except BadRequest as e:
         if "Message is not modified" not in str(e):
             raise
@@ -262,7 +263,7 @@ async def handle_restore_callback(update: Update, context: ContextTypes.DEFAULT_
     except RestoreApplyError as e:
         _cleanup_restore_state(context)
         detail = html.escape(str(e))
-        await query.edit_message_text(
+        await safe_edit(query,
             f"❌ <b>KHÔI PHỤC THẤT BẠI</b>\n{detail}",
             parse_mode="HTML",
         )
@@ -270,7 +271,7 @@ async def handle_restore_callback(update: Update, context: ContextTypes.DEFAULT_
     except Exception as e:
         logger.exception("Restore apply failed: %s", e)
         _cleanup_restore_state(context)
-        await query.edit_message_text(
+        await safe_edit(query,
             f"❌ <b>KHÔI PHỤC THẤT BẠI:</b> {html.escape(str(e))}\n"
             f"<i>Kiểm tra log hệ thống và thư mục backups để xác minh trạng thái dữ liệu.</i>",
             parse_mode="HTML",
@@ -290,7 +291,7 @@ async def handle_restore_callback(update: Update, context: ContextTypes.DEFAULT_
         await startup_sync(context.application)
     except Exception as e:
         logger.exception("Post-restore synchronization failed: %s", e)
-        await query.edit_message_text(
+        await safe_edit(query,
             f"✅ Đã khôi phục dữ liệu ({stats.get('order_count', 0)} đơn | "
             f"{stats.get('customer_count', 0)} khách) nhưng đồng bộ cấu hình thất bại: "
             f"{html.escape(str(e))}\n"
@@ -300,7 +301,7 @@ async def handle_restore_callback(update: Update, context: ContextTypes.DEFAULT_
         )
         return
 
-    await query.edit_message_text(
+    await safe_edit(query,
         f"✅ <b>KHÔI PHỤC THÀNH CÔNG</b>\n"
         f"{DIVIDER}\n"
         f"📊 <b>Dữ liệu:</b> {stats.get('order_count', 0)} đơn hàng | "

@@ -184,16 +184,17 @@ async def edit_or_send_order_card(
 ) -> None:
     """Refresh a card in place: caption for photo cards, text for text cards.
 
-    A message that is not media is never replaced by an album unless ``allow_album``
-    (the card is being opened fresh, not refreshed): the text message the user is
-    looking at is the card, and resending the album on every refresh is spam. This
-    holds without any in-memory state, so a restart cannot bring the spam back.
+    The card the user tapped is always edited in place when Telegram allows it. If the
+    edit is rejected (message too old, chat gone, wrong message kind) a fresh card is
+    sent instead — the tapped card is NEVER deleted, so the "Đã tạo thành công"
+    message can never vanish without showing the detail. ``allow_album`` is kept for
+    callers but no longer replaces the tapped message with an album.
     """
     from telegram.error import BadRequest
 
-    photos = [p for p in (photo_file_ids or []) if p]
     message = getattr(query, "message", None)
     is_media = _is_media_message(message)
+    chat_id = getattr(message, "chat_id", None)
 
     if is_media:
         try:
@@ -204,53 +205,66 @@ async def edit_or_send_order_card(
         except BadRequest as exc:
             if "not modified" in str(exc).lower():
                 return
+            logger.warning("Photo card edit failed, sending a new card instead: %s", exc)
         except TelegramError as exc:
-            logger.warning("Card edit failed, replacing the message instead: %s", exc)
-    elif not (allow_album and photos):
-        # Text card (album companion, notification, or plain detail): edit in place.
-        # Never replaced by an album here — that is what made every status change
-        # resend the photos, and it stayed fixed only because of in-memory state.
-        try:
-            await query.edit_message_text(
-                text=text, reply_markup=reply_markup, parse_mode="HTML"
-            )
-            return
-        except BadRequest as exc:
-            if "not modified" in str(exc).lower():
+            logger.warning("Photo card edit failed, sending a new card instead: %s", exc)
+        if bot is not None and chat_id:
+            try:
+                await send_order_message(bot, chat_id, text, reply_markup=reply_markup)
                 return
-        except TelegramError as exc:
-            logger.warning("Card edit failed, replacing the message instead: %s", exc)
-        await send_order_message(
-            bot, getattr(message, "chat_id", None), text, reply_markup=reply_markup
-        )
+            except Exception as exc:
+                logger.warning("Could not re-send card for chat %s: %s", chat_id, exc)
+        await _replace_uneditable_card(query, text, reply_markup, "HTML", bot=bot)
         return
 
-    # Opening the card fresh and the caller wants pictures: send album + card, drop the
-    # message it replaced (Telegram cannot convert text into media in place).
-    chat_id = getattr(message, "chat_id", None)
-    await send_order_message(bot, chat_id, text, photo_file_ids=photos, reply_markup=reply_markup)
-    if message is not None:
+    # Text card (album companion, notification, success card, or plain detail): edit in
+    # place. Never replaced by an album here — that is what made every status change
+    # resend the photos and made the tapped success card disappear.
+    try:
+        await query.edit_message_text(
+            text=text, reply_markup=reply_markup, parse_mode="HTML"
+        )
+        return
+    except BadRequest as exc:
+        reason = str(exc).lower()
+        if "not modified" in reason:
+            return
+        logger.warning("Card edit failed, sending a new card instead: %s", exc)
+        if "no text in the message" in reason:
+            try:
+                await query.edit_message_caption(
+                    caption=fit_caption(text), reply_markup=reply_markup, parse_mode="HTML"
+                )
+                return
+            except BadRequest as cap_exc:
+                if "not modified" in str(cap_exc).lower():
+                    return
+            except TelegramError:
+                pass
+    except TelegramError as exc:
+        logger.warning("Card edit failed, sending a new card instead: %s", exc)
+    if bot is not None and chat_id:
         try:
-            await message.delete()
-        except Exception as exc:  # already gone / too old: harmless
-            logger.debug("Could not delete replaced card message: %s", exc)
-
+            await send_order_message(bot, chat_id, text, reply_markup=reply_markup)
+            return
+        except Exception as exc:
+            logger.warning("Could not re-send card for chat %s: %s", chat_id, exc)
+    await _replace_uneditable_card(query, text, reply_markup, "HTML", bot=bot)
 
 async def edit_card_text(
     query: Any,
     text: str,
     reply_markup: InlineKeyboardMarkup | None = None,
     parse_mode: str = "HTML",
+    bot: Any = None,
 ) -> bool:
     """Edit the text of the card the button was pressed on, whatever kind it is.
 
     Buttons live on photo cards too (a 1-photo detail), and Telegram answers
-    ``edit_message_text`` there with "There is no text in the message to edit". That
-    used to abort the whole handler, so the button looked dead.
-
-    When Telegram refuses the edit outright (message too old, chat gone) the card is
-    re-sent as a fresh message so the tap is never silent — callers ignore the return
-    value, so the fallback has to live here. Returns True when the card was updated.
+    ``edit_message_text`` there with "There is no text in the message to edit".
+    When Telegram refuses the edit outright (message too old, chat gone, network
+    error) the card is re-sent as a fresh message so the tap is never silent.
+    Returns True when the card was updated in place.
     """
     from telegram.error import BadRequest
 
@@ -262,8 +276,12 @@ async def edit_card_text(
         if "not modified" in message:
             return True
         if "no text in the message" not in message:
-            await _replace_uneditable_card(query, text, reply_markup, parse_mode)
+            await _replace_uneditable_card(query, text, reply_markup, parse_mode, bot=bot)
             return False
+    except TelegramError as exc:
+        logger.warning("Card edit failed, sending a new card instead: %s", exc)
+        await _replace_uneditable_card(query, text, reply_markup, parse_mode, bot=bot)
+        return False
     try:
         await query.edit_message_caption(
             caption=fit_caption(text), reply_markup=reply_markup, parse_mode=parse_mode
@@ -272,35 +290,87 @@ async def edit_card_text(
     except BadRequest as exc:
         if "not modified" in str(exc).lower():
             return True
-    await _replace_uneditable_card(query, text, reply_markup, parse_mode)
+    except TelegramError as exc:
+        logger.warning("Caption edit failed, sending a new card instead: %s", exc)
+    await _replace_uneditable_card(query, text, reply_markup, parse_mode, bot=bot)
     return False
-
 
 async def _replace_uneditable_card(
     query: Any,
     text: str,
     reply_markup: InlineKeyboardMarkup | None,
     parse_mode: str,
+    bot: Any = None,
 ) -> None:
     """The tapped card cannot be edited: put the content somewhere the user can see it."""
-    from telegram.error import TelegramError
 
     message = getattr(query, "message", None)
     chat_id = getattr(message, "chat_id", None)
-    bot = getattr(query, "bot", None)
+    if bot is None:
+        try:
+            bot = query.__dict__.get("bot")
+        except Exception:
+            bot = None
+    if bot is None:
+        get_bot = getattr(query, "get_bot", None)
+        if callable(get_bot):
+            try:
+                bot = get_bot()
+            except Exception:
+                bot = None
+    if bot is None:
+        bot = getattr(query, "bot", None)
     if chat_id and bot is not None:
         try:
             await bot.send_message(
                 chat_id=chat_id, text=fit_caption(text), reply_markup=reply_markup, parse_mode=parse_mode
             )
             return
-        except TelegramError as exc:
+        except Exception as exc:
             logger.warning("Could not re-send card for chat %s: %s", chat_id, exc)
     try:
         await query.answer("Bác bấm lại giúp cháu lần nữa nhé!", show_alert=True)
     except Exception as exc:  # expired query: nothing left to tell the user with
         logger.debug("Could not notify user about an uneditable card: %s", exc)
 
+async def safe_edit(query: Any, *args: Any, **kwargs: Any) -> bool:
+    """Forward an edit_message_text call; on any Telegram refusal re-send the card fresh.
+
+    Keeps the caller's positional/keyword style so existing behaviour is unchanged.
+    "not modified" counts as success; if the card has no text (photo card) the caption
+    is edited instead; otherwise a new message is sent so the tap is never silent.
+    """
+    from telegram.error import BadRequest
+
+    text = kwargs.get("text") or (args[0] if args else "")
+    reply_markup = kwargs.get("reply_markup") or (args[1] if len(args) > 1 else None)
+    parse_mode = kwargs.get("parse_mode", "HTML")
+    try:
+        await query.edit_message_text(*args, **kwargs)
+        return True
+    except BadRequest as exc:
+        reason = str(exc).lower()
+        if "not modified" in reason:
+            return True
+        if "no text in the message" not in reason:
+            await _replace_uneditable_card(query, text, reply_markup, parse_mode)
+            return False
+    except TelegramError as exc:
+        logger.warning("Card edit failed, sending a new card instead: %s", exc)
+        await _replace_uneditable_card(query, text, reply_markup, parse_mode)
+        return False
+    try:
+        await query.edit_message_caption(
+            caption=fit_caption(text), reply_markup=reply_markup, parse_mode=parse_mode
+        )
+        return True
+    except BadRequest as exc:
+        if "not modified" in str(exc).lower():
+            return True
+    except TelegramError as exc:
+        logger.warning("Caption edit failed, sending a new card instead: %s", exc)
+    await _replace_uneditable_card(query, text, reply_markup, parse_mode)
+    return False
 
 async def broadcast_to_whitelist(
     bot: Bot,

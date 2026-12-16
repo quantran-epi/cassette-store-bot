@@ -228,3 +228,55 @@ async def test_photo_order_card_end_to_end(test_db, tmp_path):
         assert len(replay.bodies("sendMediaGroup")) == albums_before
 
         assert errors == [], [repr(e) for e in errors]
+
+def _build_app(replay):
+    built = build_application(_settings())
+    app = (
+        Application.builder()
+        .token("999:offline")
+        .request(replay)
+        .get_updates_request(Replay())
+        .build()
+    )
+    for group, handlers in built.handlers.items():
+        for handler in handlers:
+            app.add_handler(handler, group=group)
+    app.bot_data.update(getattr(built, "bot_data", {}))
+    errors = []
+
+    async def on_error(update, context):
+        errors.append(context.error)
+
+    app.add_error_handler(on_error)
+    return app, errors
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("photo_count", [0, 1, 3])
+async def test_tapping_view_detail_on_success_card_never_deletes_it(test_db, photo_count):
+    """Owner bug: success card tapped 'Xem chi tiết' vanished and nothing was shown."""
+    replay = Replay()
+    app, errors = _build_app(replay)
+    async with app:
+        app.bot_data["app_context"] = None
+        app.bot_data.update({"db": test_db, "whitelist_user_ids": {USER_ID}})
+        oid = await create_order(
+            test_db,
+            Order(
+                customer_name="Hà Test",
+                customer_phone="0912345678",
+                shipping_address="12 Huế",
+                items_text="1 băng",
+                total_amount=100000,
+                cod_amount=100000,
+                status=OrderStatus.DA_TAO_DON,
+                photo_file_ids=[f"p{i}" for i in range(photo_count)],
+                created_at=datetime(2026, 12, 13, 9, 0),
+            ),
+        )
+        # Tapped message is the TEXT success card (as sent by persist_draft_order).
+        await app.process_update(_callback(app, replay, f"ord_v:{oid}", message_photo=False))
+        assert errors == [], [repr(e) for e in errors]
+        assert replay.bodies("deleteMessage") == []
+        shown = [p.get("text") for p in replay.bodies("editMessageText") if p.get("text")]
+        assert shown and "Hà Test" in shown[-1]

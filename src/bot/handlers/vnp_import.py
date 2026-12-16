@@ -20,6 +20,7 @@ from src.bot.security import UserRole, require_role
 from src.services.delivery_import import StatementMatch, apply_delivered, match_statement_codes
 from src.services.delivery_statement import parse_statement
 from src.services.incident import report_incident
+from src.services.notifications import safe_edit
 
 logger = logging.getLogger(__name__)
 
@@ -165,7 +166,7 @@ async def handle_vnp_callback(update: Update, context: ContextTypes.DEFAULT_TYPE
     if action == "close":
         await query.answer()
         try:
-            await query.edit_message_text("❌ Đã đóng.")
+            await safe_edit(query, "❌ Đã đóng.")
         except BadRequest as e:
             if "Message is not modified" not in str(e):
                 raise

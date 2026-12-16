@@ -32,6 +32,7 @@ from src.services.mutation_extractor import (
     extract_mutation_delta,
     search_target_orders_for_mutation,
 )
+from src.services.notifications import safe_edit
 from src.services.order_search import PHONE_PATTERN, execute_natural_language_search
 
 logger = logging.getLogger(__name__)
@@ -352,7 +353,7 @@ async def handle_mutation_selection(
     pending_mutations = context.user_data.get("pending_mutations", {})
     draft = pending_mutations.get(draft_id)
     if not draft:
-        await query.edit_message_text("Thao tác hết hạn, bác vui lòng gửi lại yêu cầu nhé!")
+        await safe_edit(query, "Thao tác hết hạn, bác vui lòng gửi lại yêu cầu nhé!")
         return
 
     db_ctx = _get_active_db_context(context)
@@ -360,7 +361,7 @@ async def handle_mutation_selection(
         target_order = await get_order_by_id(db, order_id) if db else None
 
     if not target_order:
-        await query.edit_message_text("⚠️ Đơn hàng không tồn tại.")
+        await safe_edit(query, "⚠️ Đơn hàng không tồn tại.")
         return
 
     original_text = draft.get("original_text", "")
@@ -419,12 +420,12 @@ async def handle_mutation_selection(
             f"Bác muốn chuyển đơn này sang bước nào ạ:"
         )
         kb = build_mutation_status_keyboard(draft_id, target_order.id, target_order.status)
-        await query.edit_message_text(status_prompt_text, reply_markup=kb, parse_mode="HTML")
+        await safe_edit(query, status_prompt_text, reply_markup=kb, parse_mode="HTML")
         return
 
     diff_card_text = render_mutation_diff_card(target_order, delta_dict)
     kb = build_mutation_confirm_keyboard(draft_id)
-    await query.edit_message_text(diff_card_text, reply_markup=kb, parse_mode="HTML")
+    await safe_edit(query, diff_card_text, reply_markup=kb, parse_mode="HTML")
 
 
 async def handle_status_suggestion_selection(
@@ -442,7 +443,7 @@ async def handle_status_suggestion_selection(
     pending_mutations = context.user_data.get("pending_mutations", {})
     draft = pending_mutations.get(draft_id)
     if not draft:
-        await query.edit_message_text("Thao tác hết hạn, bác vui lòng gửi lại yêu cầu nhé!")
+        await safe_edit(query, "Thao tác hết hạn, bác vui lòng gửi lại yêu cầu nhé!")
         return
 
     db_ctx = _get_active_db_context(context)
@@ -450,7 +451,7 @@ async def handle_status_suggestion_selection(
         target_order = await get_order_by_id(db, order_id) if db else None
 
     if not target_order:
-        await query.edit_message_text("⚠️ Đơn hàng không tồn tại.")
+        await safe_edit(query, "⚠️ Đơn hàng không tồn tại.")
         return
 
     new_st = OrderStatus(status_str)
@@ -461,4 +462,4 @@ async def handle_status_suggestion_selection(
 
     diff_card_text = render_mutation_diff_card(target_order, draft["delta"])
     kb = build_mutation_confirm_keyboard(draft_id)
-    await query.edit_message_text(diff_card_text, reply_markup=kb, parse_mode="HTML")
+    await safe_edit(query, diff_card_text, reply_markup=kb, parse_mode="HTML")
