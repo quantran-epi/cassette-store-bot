@@ -700,3 +700,10 @@ User là người lớn tuổi, không rành công nghệ:
 - Python: `.venv/bin/python` (3.13)
 - DB: `cassette_store.db`, key model active: `system_settings.active_model_id`
 - Owner Telegram: `TELEGRAM_SUPER_ADMIN_ID` trong `.env` (= <owner-chat-id>)
+
+## 2026-12-16 12:14 — Fix "Xem chi tiết" làm mất tin "Đã tạo thành công" (83d8873)
+
+- Nguyên nhân: `edit_or_send_order_card(allow_album=True)` khi mở chi tiết đơn có ảnh từ tin chữ (success card) gửi `sendPhoto`/`sendMediaGroup` rồi `message.delete()` xoá chính tin thành công; nhánh ảnh không có fallback khi Telegram trả BadRequest → mất tin, không hiện chi tiết.
+- Fix: không bao giờ xoá tin được bấm; luôn sửa tại chỗ (caption cho tin ảnh, text cho tin chữ); Telegram từ chối → gửi tin mới. Thêm `safe_edit(query, *args, **kwargs)` dùng chung, mọi `query.edit_message_text` trực tiếp trong handler đã chuyển sang `safe_edit` (admin, admin_milestones, backup, base, callbacks, logs, mutation, search, vnp_import). `_safe_edit` (search) delegate `edit_card_text`. `_replace_uneditable_card` lấy bot qua `query.bot`/`query.get_bot()`/fallback.
+- Test: e2e `tests/test_e2e_photo_order_card.py` (0/1/3 ảnh, không deleteMessage, hiện tên khách) + unit `tests/test_order_media_messages.py` (fallback ảnh, safe_edit). 806 passed.
+- Restart pid 17772 lúc 12:14:40, 0 ERROR. Đã báo user 8798829578 thân thiện. Incident resolved đã ghi.
