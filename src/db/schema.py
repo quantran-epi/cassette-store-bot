@@ -201,4 +201,26 @@ async def init_db(db: aiosqlite.Connection) -> None:
         CREATE INDEX IF NOT EXISTS idx_milestone_logs_rule_period ON milestone_logs(rule_id, period_key);
         """
     )
+    await db.execute(
+        """
+        CREATE TABLE IF NOT EXISTS feedbacks (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            chat_id INTEGER NOT NULL,
+            user_id INTEGER NOT NULL,
+            sender_name TEXT NOT NULL DEFAULT '',
+            text TEXT NOT NULL,
+            status TEXT NOT NULL DEFAULT 'new',
+            admin_note TEXT NOT NULL DEFAULT '',
+            decided_by INTEGER,
+            created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            decided_at TIMESTAMP,
+            done_at TIMESTAMP
+        );
+        """
+    )
+    await db.execute(
+        """
+        CREATE INDEX IF NOT EXISTS idx_feedbacks_status ON feedbacks(status);
+        """
+    )
     await db.commit()

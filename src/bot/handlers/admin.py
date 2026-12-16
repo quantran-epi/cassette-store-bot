@@ -158,6 +158,13 @@ async def handle_admin_callback(update: Update, context: ContextTypes.DEFAULT_TY
                     raise
             return
 
+        if data.startswith("adm:fb:list"):
+            query.data = "fb:list"
+            from src.bot.handlers.feedback import handle_feedback_callback
+
+            await handle_feedback_callback(update, context)
+            return
+
         if data.startswith("adm:ms:"):
             from src.bot.handlers.admin_milestones import handle_milestone_callback
 
@@ -812,6 +819,10 @@ async def handle_admin_text_input(update: Update, context: ContextTypes.DEFAULT_
         return False
 
     action = action_state.get("action")
+    if action == "await_feedback_note":
+        from src.bot.handlers.feedback import handle_feedback_text_input
+
+        return await handle_feedback_text_input(update, context)
     raw_text = update.effective_message.text.strip()
 
     if action == "await_whitelist_id":

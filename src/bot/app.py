@@ -806,6 +806,9 @@ def build_application(settings: Settings, db: aiosqlite.Connection | None = None
     app.add_handler(CommandHandler("admin", admin_command), group=0)
     app.add_handler(CommandHandler("logs", logs_command), group=0)
     app.add_handler(CommandHandler("backup", backup_command), group=0)
+    from src.bot.handlers.feedback import feedback_command
+
+    app.add_handler(CommandHandler("gopy", feedback_command), group=0)
 
     # Register main menu Reply Keyboard handler (MUST be registered before LLM text ingestion)
     app.add_handler(
@@ -819,6 +822,12 @@ def build_application(settings: Settings, db: aiosqlite.Connection | None = None
     )
 
     # Register admin callback query handlers at group 0 (specific patterns first)
+    from src.bot.handlers.feedback import handle_feedback_callback
+
+    app.add_handler(
+        CallbackQueryHandler(handle_feedback_callback, pattern=r"^fb:"),
+        group=0,
+    )
     app.add_handler(
         CallbackQueryHandler(
             handle_logs_callback,

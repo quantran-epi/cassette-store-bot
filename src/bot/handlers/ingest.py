@@ -400,6 +400,14 @@ async def handle_text_order(update: Update, context: ContextTypes.DEFAULT_TYPE) 
     if text.startswith("/"):
         return  # Allow command handlers to process
 
+    # "Này AI, ..." = user feedback/bug report, never order ingestion.
+    from src.bot.handlers.feedback import extract_feedback_text, handle_feedback_text
+
+    feedback_content = extract_feedback_text(text)
+    if feedback_content is not None:
+        await handle_feedback_text(update, context, feedback_content)
+        return
+
     # Check for active action_state (e.g. await_tracking or admin prompts) per D-12
     action_state = context.user_data.get("action_state")
     if action_state:
@@ -412,6 +420,7 @@ async def handle_text_order(update: Update, context: ContextTypes.DEFAULT_TYPE) 
             "await_milestone_val",
             "await_milestone_tpl",
             "await_milestone_edit_tpl",
+            "await_feedback_note",
         ):
             if action_name.startswith("await_milestone_"):
                 from src.bot.handlers.admin_milestones import handle_milestone_text_input

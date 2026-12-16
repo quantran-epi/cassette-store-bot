@@ -1015,6 +1015,9 @@ def build_admin_main_keyboard(
             InlineKeyboardButton("🎯 Mốc chúc mừng", callback_data="adm:ms:list"),
         ],
         [
+            InlineKeyboardButton("💬 Góp ý người dùng", callback_data="adm:fb:list"),
+        ],
+        [
             InlineKeyboardButton("🔄 Làm mới", callback_data="adm:dash:refresh"),
         ],
     ]

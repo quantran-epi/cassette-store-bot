@@ -59,7 +59,7 @@ async def test_probe_model_reachability_failure():
 def test_build_admin_main_keyboard_layout():
     kb = build_admin_main_keyboard(user_role=UserRole.ADMIN)
     assert isinstance(kb, InlineKeyboardMarkup)
-    assert len(kb.inline_keyboard) == 5
+    assert len(kb.inline_keyboard) == 6
     # Row 1: Whitelist, Model Switcher
     assert len(kb.inline_keyboard[0]) == 2
     assert "Whitelist" in kb.inline_keyboard[0][0].text
@@ -81,15 +81,20 @@ def test_build_admin_main_keyboard_layout():
     assert "Mốc chúc mừng" in kb.inline_keyboard[2][1].text
     assert kb.inline_keyboard[2][1].callback_data == "adm:ms:list"
 
-    # Row 4: Refresh
+    # Row 4: Feedbacks
     assert len(kb.inline_keyboard[3]) == 1
-    assert "Làm mới" in kb.inline_keyboard[3][0].text
-    assert kb.inline_keyboard[3][0].callback_data == "adm:dash:refresh"
+    assert "Góp ý" in kb.inline_keyboard[3][0].text
+    assert kb.inline_keyboard[3][0].callback_data == "adm:fb:list"
 
-    # Row 5: Close
+    # Row 5: Refresh
     assert len(kb.inline_keyboard[4]) == 1
-    assert "Đóng" in kb.inline_keyboard[4][0].text
-    assert kb.inline_keyboard[4][0].callback_data == "adm:dash:close"
+    assert "Làm mới" in kb.inline_keyboard[4][0].text
+    assert kb.inline_keyboard[4][0].callback_data == "adm:dash:refresh"
+
+    # Row 6: Close
+    assert len(kb.inline_keyboard[5]) == 1
+    assert "Đóng" in kb.inline_keyboard[5][0].text
+    assert kb.inline_keyboard[5][0].callback_data == "adm:dash:close"
 
 
 def test_build_whitelist_keyboard():
