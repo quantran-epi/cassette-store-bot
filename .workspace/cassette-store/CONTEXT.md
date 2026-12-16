@@ -707,3 +707,13 @@ User là người lớn tuổi, không rành công nghệ:
 - Fix: không bao giờ xoá tin được bấm; luôn sửa tại chỗ (caption cho tin ảnh, text cho tin chữ); Telegram từ chối → gửi tin mới. Thêm `safe_edit(query, *args, **kwargs)` dùng chung, mọi `query.edit_message_text` trực tiếp trong handler đã chuyển sang `safe_edit` (admin, admin_milestones, backup, base, callbacks, logs, mutation, search, vnp_import). `_safe_edit` (search) delegate `edit_card_text`. `_replace_uneditable_card` lấy bot qua `query.bot`/`query.get_bot()`/fallback.
 - Test: e2e `tests/test_e2e_photo_order_card.py` (0/1/3 ảnh, không deleteMessage, hiện tên khách) + unit `tests/test_order_media_messages.py` (fallback ảnh, safe_edit). 806 passed.
 - Restart pid 17772 lúc 12:14:40, 0 ERROR. Đã báo user 8798829578 thân thiện. Incident resolved đã ghi.
+
+## 2026-12-16 14:05 — Tính năng góp ý "Này AI, ..." (f43d831)
+
+- Bảng `feedbacks` (id, chat_id, user_id, sender_name, text, status new|approved|rejected|done, admin_note, decided_by, created_at, decided_at, done_at) — chỉ THÊM, `src/db/feedbacks.py`.
+- `src/bot/handlers/feedback.py`: `extract_feedback_text` (không phân biệt hoa/thường/dấu), `handle_feedback_text` (lưu DB, ack user, gửi card admin), `handle_feedback_callback` (`fb:list|view|ok|no|done|note|close`, `@require_role(ADMIN)`), `feedback_command` (`/gopy`), `handle_feedback_text_input` (ghi chú admin, action_state `await_feedback_note`).
+- `ingest.py::handle_text_order` chặn tiền tố "Này AI" trước mọi luồng (kể cả action_state/mutation) — không gọi LLM.
+- Admin: nút "💬 Góp ý người dùng" (`adm:fb:list`) trong menu chính + `/gopy`; admin nhận card có nút ✅ Duyệt (làm) / ❌ Không duyệt / 📝 Ghi chú.
+- Luồng: duyệt → user nhận «đã nhận yêu cầu sửa lỗi/cải thiện «...»», ticket ghi vào CONTEXT.md; admin bấm 🏁 Đã xử lý xong → user nhận «đã thực hiện xong», status=done. Từ chối → status=rejected, user chỉ nhận cảm ơn.
+- Test: `tests/test_feedback_feature.py` (unit) + `tests/test_e2e_feedback.py` (e2e dispatcher); 830 passed. Restart pid 77345, 0 ERROR.
+- Đã gửi tin giới thiệu tính năng tới 8798829578 và 8797350555.
