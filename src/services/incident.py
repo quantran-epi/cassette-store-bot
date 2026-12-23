@@ -49,6 +49,13 @@ USER_RETRY_MUTATION = (
     "Bác ơi, câu sửa đơn vừa rồi chưa xử lý được. "
     "Bác nhắn lại giúp em một lần nữa nhé, em sẽ sửa đơn ngay ạ!"
 )
+# A hand-typed edit command ("Sửa đơn 902 ...") when the bot could not open the edit
+# flow for any reason: tell the user plainly, no technical words.
+USER_EDIT_HINT = (
+    "Bác muốn SỬA ĐƠN phải không ạ?\n"
+    "Bác bấm nút <b>✏️ Sửa đơn</b> ở dưới màn hình trước, rồi nhắn lại câu cần sửa nhé.\n"
+    "Ví dụ: <code>sửa đơn 12 thành COD 200k</code>"
+)
 
 
 def _redact(text: str) -> str:

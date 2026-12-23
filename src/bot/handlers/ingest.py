@@ -20,6 +20,7 @@ from src.models.mutation import IntentType
 from src.services.extractor import _find_phone_in_text, extract_order_from_text
 from src.services.incident import (
     USER_ASK_PHONE,
+    USER_EDIT_HINT,
     USER_LOOKS_LIKE_LOOKUP,
     USER_NOT_AN_ORDER,
     USER_ORDER_NOT_FIXED,
@@ -626,6 +627,29 @@ async def handle_text_order(update: Update, context: ContextTypes.DEFAULT_TYPE) 
     # guidance the user is missing (and a pointer to the real button that lists orders).
     if _looks_like_status_list(text):
         await update.message.reply_text(USER_NOT_AN_ORDER, parse_mode="HTML")
+        return
+
+    # Hand-typed edit commands ("Sửa đơn 902 tiền thu Cod.220k") never reached the
+    # mutation flow: edit mode was only armed by the ✏️ Sửa đơn menu button, so such
+    # text went to new-order extraction and filed a false "missing phone" incident.
+    # Divert only clear edit commands; ordinary order text stays on CREATE.
+    from src.services.intent_router import (
+        extract_order_id_from_reply,
+        looks_like_bare_edit_label,
+        looks_like_mutation_command,
+    )
+
+    reply_msg = update.message.reply_to_message
+    reply_text = (reply_msg.text or reply_msg.caption) if reply_msg else None
+    has_reply_order = extract_order_id_from_reply(reply_text) is not None
+    if looks_like_bare_edit_label(text):
+        context.user_data["mutation_state"] = {"expires_at": time.time() + 300}
+        await update.message.reply_text(USER_EDIT_HINT, parse_mode="HTML")
+        return
+    if looks_like_mutation_command(text, has_reply_order=has_reply_order):
+        from src.bot.handlers.mutation import handle_mutation_flow
+
+        await handle_mutation_flow(update, context, text)
         return
 
     if not openai_client or not settings:

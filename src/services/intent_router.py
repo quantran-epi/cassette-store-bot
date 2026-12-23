@@ -39,6 +39,38 @@ FAST_PATH_STATUS_PATTERNS: list[tuple[re.Pattern, OrderStatus]] = [
 ]
 
 
+def looks_like_mutation_command(text: str, has_reply_order: bool = False) -> bool:
+    """Deterministic: a hand-typed edit command ("Sửa đơn 902 ...") for the mutation flow.
+
+    Requires a mutation verb at the start AND an order reference: "đơn" plus some
+    content beyond it, a fast-path status phrase, or a reply to an order card. A bare
+    "sửa đơn" label is guidance, not an action (owner's rule for typed menu labels).
+    Ordinary order text and chat ("chuyển tiền", "đổi trả hàng") stay on CREATE.
+    """
+    cleaned = text.strip()
+    if parse_fast_path_status(cleaned) is not None:
+        return True
+    normalized = remove_accents(cleaned).lower()
+    prefixes = tuple(remove_accents(p) for p in MUTATION_PREFIXES)
+    if not normalized.startswith(prefixes):
+        return False
+    if has_reply_order:
+        return True
+    # "mã vận đơn SPX123" names a tracking code, not an order edit target.
+    reference = re.sub(r"\b(?:ma van don|van don)\b", " ", normalized)
+    if not re.search(r"\bdon\b", reference):
+        return False
+    # "sửa đơn" / "sửa đơn hàng" alone names the menu button, not an edit request.
+    remainder = re.sub(r"\b(?:sua|doi|huy|cap nhat|thay|chuyen|bo|bot|them ghi chu|ma van don|van don la)\b", " ", normalized)
+    remainder = re.sub(r"\b(?:don|hang)\b", " ", remainder)
+    return bool(re.search(r"[a-z0-9]", remainder))
+
+def looks_like_bare_edit_label(text: str) -> bool:
+    """Exactly the edit-menu label typed by hand ("Sửa đơn"), nothing more."""
+    normalized = remove_accents(text.strip()).lower()
+    key = " ".join(re.sub(r"[^a-z0-9 ]+", " ", normalized).split())
+    return key in ("sua don", "sua don hang")
+
 def extract_order_id_from_reply(reply_text: str | None) -> int | None:
     """Extract Order ID integer from replied bot order card messages per D-05."""
     if not reply_text or not isinstance(reply_text, str):

@@ -313,40 +313,107 @@ async def test_mutation_callback_cancel_and_expiry(mock_context):
 
 
 @pytest.mark.asyncio
-async def test_ingest_treats_mutation_like_text_as_new_order(mock_context):
-    """Natural text never enters mutation flow without an explicit menu action."""
-    from src.models.extractor import ExtractedOrder
-
+async def test_ingest_routes_hand_typed_edit_command_to_mutation_flow(mock_context):
+    """Incident 2026-12-23 21:35: "Sửa đơn 902 tiền thu Cod.220k" typed without the
+    menu button went to new-order extraction and filed a false no-phone incident."""
     update = MagicMock(spec=Update)
     update.message = MagicMock(spec=Message)
-    update.message.text = "huỷ đơn 5"
+    update.message.text = "Sửa đơn 902 tiền thu Cod.220k"
     update.message.reply_to_message = None
     update.message.reply_text = AsyncMock()
+    mock_context.user_data = {}
 
-    extracted = ExtractedOrder(
-        customer_name="Khách mới",
-        customer_phone="0912345678",
-        items_text="1 băng",
-        total_amount=100000,
-        cod_amount=100000,
-    )
     with (
         patch(
             "src.bot.handlers.mutation.handle_mutation_flow", new=AsyncMock()
         ) as mock_mut_flow,
+        patch("src.bot.handlers.ingest.extract_order_from_text", new=AsyncMock()) as mock_extract,
+    ):
+        await handle_text_order(update, mock_context)
+
+    mock_mut_flow.assert_awaited_once_with(update, mock_context, "Sửa đơn 902 tiền thu Cod.220k")
+    mock_extract.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_ingest_routes_plain_new_order_text_to_extraction(mock_context):
+    """New-order text (phone + goods) still goes to extraction, never mutation."""
+    from src.models.extractor import ExtractedOrder
+
+    update = MagicMock(spec=Update)
+    update.message = MagicMock(spec=Message)
+    update.message.text = "Chị Lan 0912345678 2 băng Tuấn Vũ 250k giao Hà Nội"
+    update.message.reply_to_message = None
+    update.message.reply_text = AsyncMock()
+
+    extracted = ExtractedOrder(
+        customer_name="Chị Lan",
+        customer_phone="0912345678",
+        items_text="2 băng",
+        total_amount=250000,
+        cod_amount=250000,
+    )
+    with (
+        patch("src.bot.handlers.mutation.handle_mutation_flow", new=AsyncMock()) as mock_mut,
         patch(
             "src.bot.handlers.ingest.extract_order_from_text",
             new=AsyncMock(return_value=extracted),
         ),
-        patch(
-            "src.bot.handlers.ingest.process_extracted_order", new=AsyncMock()
-        ) as mock_create,
+        patch("src.bot.handlers.ingest.process_extracted_order", new=AsyncMock()) as mock_create,
     ):
         await handle_text_order(update, mock_context)
 
-    mock_mut_flow.assert_not_awaited()
+    mock_mut.assert_not_awaited()
     mock_create.assert_awaited_once()
-    assert mock_create.await_args.kwargs["raw_text"] == "huỷ đơn 5"
+    assert mock_create.await_args.kwargs["raw_text"] == update.message.text
+
+
+@pytest.mark.asyncio
+async def test_ingest_bare_edit_label_arms_edit_mode_with_hint(mock_context):
+    """Typing just "Sửa đơn" shows the edit guidance and arms edit mode, no LLM."""
+    from src.services.incident import USER_EDIT_HINT
+
+    update = MagicMock(spec=Update)
+    update.message = MagicMock(spec=Message)
+    update.message.text = "Sửa đơn"
+    update.message.reply_to_message = None
+    update.message.reply_text = AsyncMock()
+    mock_context.user_data = {}
+
+    with (
+        patch("src.bot.handlers.mutation.handle_mutation_flow", new=AsyncMock()) as mock_mut,
+        patch("src.bot.handlers.ingest.extract_order_from_text", new=AsyncMock()) as mock_extract,
+    ):
+        await handle_text_order(update, mock_context)
+
+    mock_mut.assert_not_awaited()
+    mock_extract.assert_not_awaited()
+    assert update.message.reply_text.await_args.args[0] == USER_EDIT_HINT
+    assert mock_context.user_data["mutation_state"]["expires_at"] > 0
+
+
+@pytest.mark.asyncio
+async def test_ingest_chat_words_not_treated_as_edit_command(mock_context):
+    """"đổi trả hàng" / "sửa lỗi" without an order reference stay new-order text."""
+    from src.models.extractor import ExtractedOrder
+
+    for text in ("đổi trả hàng", "chuyển tiền", "sửa lỗi"):
+        update = MagicMock(spec=Update)
+        update.message = MagicMock(spec=Message)
+        update.message.text = text
+        update.message.reply_to_message = None
+        update.message.reply_text = AsyncMock()
+        mock_context.user_data = {}
+        with (
+            patch("src.bot.handlers.mutation.handle_mutation_flow", new=AsyncMock()) as mock_mut,
+            patch(
+                "src.bot.handlers.ingest.extract_order_from_text",
+                new=AsyncMock(return_value=ExtractedOrder(customer_phone="0912345678")),
+            ),
+            patch("src.bot.handlers.ingest.process_extracted_order", new=AsyncMock()),
+        ):
+            await handle_text_order(update, mock_context)
+        mock_mut.assert_not_awaited(), text
 
 
 @pytest.mark.asyncio
