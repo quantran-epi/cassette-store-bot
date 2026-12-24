@@ -46,6 +46,10 @@ _STATUS_LIST_PHRASES = frozenset(
         "don bom hang",
         "danh sach don",
         "xem don",
+        # Labels from removed menu buttons (users still tap/send them).
+        "don hom nay",
+        "don hom qua",
+        "don bua nay",
     }
 )
 

@@ -1566,6 +1566,29 @@ async def test_status_list_phrase_never_calls_the_llm(test_db, monkeypatch):
     assert "Tra cứu đơn" in reply          # and at the search feature
     assert "ĐƠN CHỜ LÀM</b>" not in reply   # but does not run the action
 
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("text", ["📦 Đơn hôm nay", "Đơn hôm nay", "don hom nay", "Đơn hôm qua"])
+async def test_removed_menu_label_gets_guidance_not_extraction(test_db, monkeypatch, text):
+    """Incident 2026-12-24 18:46: old 📦 Đơn hôm nay label tapped after the button was
+    removed → guidance, no LLM call, no false missing-phone incident."""
+    calls = []
+
+    async def _never(*_a, **_kw):
+        calls.append(1)
+        return None
+
+    from src.services.incident import USER_NOT_AN_ORDER
+
+    update = _text_update(text)
+    context = _order_context(test_db)
+    monkeypatch.setattr("src.bot.handlers.ingest.extract_order_from_text", _never)
+
+    await handle_text_order(update, context)
+
+    assert calls == []
+    assert update.message.reply_text.call_args[0][0] == USER_NOT_AN_ORDER
+
 @pytest.mark.asyncio
 async def test_status_claim_typed_as_text_says_it_was_not_saved(test_db, monkeypatch):
     """"Đơn đã tạo" typed as text must not reach extraction, and the reply must say plainly
