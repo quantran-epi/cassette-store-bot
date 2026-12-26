@@ -58,7 +58,8 @@ async def test_recent_successful_order_skips_the_probe(probe):
     assert probe.n == 0
 
 
-async def test_stale_success_still_probes(probe):
+async def test_stale_success_skips_instead_of_probing_idle_bot(probe):
+    """No real order in 25 min = idle: probing then is idle token burn (858 tok/call)."""
     ctx = _context(
         {
             "openai_client": MagicMock(),
@@ -69,7 +70,7 @@ async def test_stale_success_still_probes(probe):
 
     await bot_app.llm_health_job_callback(ctx)
 
-    assert probe.n == 1
+    assert probe.n == 0
 
 
 async def test_down_state_probes_even_when_recently_ok(probe):
@@ -131,15 +132,16 @@ async def test_no_activity_skips_even_when_down(probe):
 
     assert probe.n == 0
 
-async def test_idle_beyond_window_skips_the_probe(probe):
-    ctx = _context(
-        {
-            "openai_client": MagicMock(),
-            "active_model_id": "cc-high",
-            "last_llm_ok_at": time.time() - bot_app.LLM_HEALTHCHECK_IDLE_WINDOW_SECONDS - 60,
-        }
-    )
-
-    await bot_app.llm_health_job_callback(ctx)
+async def test_idle_between_skip_and_idle_windows_skips_the_probe(probe):
+    """Regression 2026-12-26: 14:05/14:35/15:05 probes happened 30-100 min after a real order."""
+    for minutes in (31, 41, 60, 100):
+        ctx = _context(
+            {
+                "openai_client": MagicMock(),
+                "active_model_id": "cc-high",
+                "last_llm_ok_at": time.time() - minutes * 60,
+            }
+        )
+        await bot_app.llm_health_job_callback(ctx)
 
     assert probe.n == 0

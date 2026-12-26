@@ -119,9 +119,6 @@ JOB_LLM_HEALTH_NAME = "llm_model_healthcheck"
 LLM_HEALTHCHECK_INTERVAL_SECONDS = 1800
 # Skip a probe when a real order already proved the model alive recently.
 LLM_HEALTHCHECK_SKIP_SECONDS = 1500
-# Only probe while the bot had real LLM activity recently: a quiet shop costs
-# 0 gateway tokens. After this window with no answered order, probes stop.
-LLM_HEALTHCHECK_IDLE_WINDOW_SECONDS = 7200
 JOB_STORM_WATCH_NAME = "error_storm_watch"
 
 
@@ -168,10 +165,11 @@ async def llm_health_job_callback(context: ContextTypes.DEFAULT_TYPE) -> None:
     logger = logging.getLogger(__name__)
     was_down = bot_data.get("llm_health_down", False)
 
-    # No real LLM activity in the idle window -> stay silent, 0 tokens.
+    # No real LLM activity in the last window -> 0 gateway requests, including
+    # recovery probes; on-demand failover in the extractor still covers live orders.
     last_ok = bot_data.get("last_llm_ok_at", 0.0)
     idle = time.time() - last_ok
-    if idle > LLM_HEALTHCHECK_IDLE_WINDOW_SECONDS:
+    if idle >= LLM_HEALTHCHECK_SKIP_SECONDS:
         logger.info(
             "LLM_HEALTHCHECK_SKIPPED_IDLE: no LLM activity for %ds, model %s not probed",
             int(idle),
