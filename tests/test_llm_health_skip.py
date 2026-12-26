@@ -108,3 +108,38 @@ async def test_successful_extraction_stamps_the_marker(monkeypatch):
 
     assert result is not None
     assert bot_data["last_llm_ok_at"] > 0
+
+async def test_no_llm_activity_ever_skips_the_probe(probe):
+    """A freshly started idle bot must not probe 9router at all."""
+    ctx = _context({"openai_client": MagicMock(), "active_model_id": "cc-high"})
+
+    await bot_app.llm_health_job_callback(ctx)
+
+    assert probe.n == 0
+
+async def test_no_activity_skips_even_when_down(probe):
+    """Recovery is probed only once real activity resumes (on-demand failover covers orders)."""
+    ctx = _context(
+        {
+            "openai_client": MagicMock(),
+            "active_model_id": "cc-high",
+            "llm_health_down": True,
+        }
+    )
+
+    await bot_app.llm_health_job_callback(ctx)
+
+    assert probe.n == 0
+
+async def test_idle_beyond_window_skips_the_probe(probe):
+    ctx = _context(
+        {
+            "openai_client": MagicMock(),
+            "active_model_id": "cc-high",
+            "last_llm_ok_at": time.time() - bot_app.LLM_HEALTHCHECK_IDLE_WINDOW_SECONDS - 60,
+        }
+    )
+
+    await bot_app.llm_health_job_callback(ctx)
+
+    assert probe.n == 0
