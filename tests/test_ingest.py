@@ -1695,3 +1695,161 @@ async def test_name_plus_place_with_no_match_still_asks_for_the_phone(test_db, m
 
     assert "await_phone_draft" in context.user_data
     assert "SỐ ĐIỆN THOẠI" in update.message.reply_text.call_args[0][0]
+
+@pytest.mark.asyncio
+async def test_bare_order_id_shows_the_order_card_not_a_new_order(test_db, monkeypatch):
+    """Incident 2026-12-28 15:38: user typed the order id "904" alone and got
+    "missing phone" plus an incident. It must open that order instead."""
+    from src.db.customers import create_customer
+    from src.models.customer import Customer
+
+    calls = []
+
+    async def _never(*_a, **_kw):
+        calls.append(1)
+        return None
+
+    cust_id = await create_customer(
+        test_db,
+        Customer(name="Chị Hoa", phones=["0911222333"], addresses=["5 Lý Thường Kiệt, Hà Nội"]),
+    )
+    order_id = await create_order(
+        test_db,
+        Order(
+            customer_id=cust_id,
+            customer_name="Chị Hoa",
+            customer_phone="0911222333",
+            shipping_address="5 Lý Thường Kiệt, Hà Nội",
+            items_text="2 băng Tuấn Vũ",
+            total_amount=250000,
+            cod_amount=250000,
+            status=OrderStatus.CHO_LAM,
+        ),
+    )
+
+    update = _text_update(str(order_id))
+    context = _order_context(test_db)
+    monkeypatch.setattr("src.bot.handlers.ingest.extract_order_from_text", _never)
+
+    await handle_text_order(update, context)
+
+    assert calls == []  # no LLM, no new-order extraction
+    reply = update.message.reply_text.call_args.kwargs["text"]
+    assert f"#{order_id}" in reply
+    assert "0911222333" in reply  # the real order detail, not a phone question
+
+
+@pytest.mark.asyncio
+async def test_unknown_bare_order_id_says_it_cannot_find_it(test_db, monkeypatch):
+    calls = []
+
+    async def _never(*_a, **_kw):
+        calls.append(1)
+        return None
+
+    update = _text_update("424242")
+    context = _order_context(test_db)
+    monkeypatch.setattr("src.bot.handlers.ingest.extract_order_from_text", _never)
+
+    await handle_text_order(update, context)
+
+    assert calls == []
+    reply = update.message.reply_text.call_args[0][0]
+    assert "Tra cứu đơn" in reply
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "text",
+    ["Đơn chờ tạo mã", "don cho tao ma", "Đơn đang giao", "Đơn đã huỷ", "Đơn chờ giao"],
+)
+async def test_status_list_paraphrase_gets_guidance_not_extraction(test_db, monkeypatch, text):
+    """Incident 2026-12-28 15:41: a paraphrased status label filed a missing-phone
+    incident. Any short "đơn chờ/đã/đang …" line is a list, never an order."""
+    from src.services.incident import USER_NOT_AN_ORDER
+
+    calls = []
+
+    async def _never(*_a, **_kw):
+        calls.append(1)
+        return None
+
+    update = _text_update(text)
+    context = _order_context(test_db)
+    monkeypatch.setattr("src.bot.handlers.ingest.extract_order_from_text", _never)
+
+    await handle_text_order(update, context)
+
+    assert calls == []
+    assert update.message.reply_text.call_args[0][0] == USER_NOT_AN_ORDER
+
+@pytest.mark.asyncio
+async def test_name_typed_while_waiting_for_phone_keeps_the_draft(test_db, monkeypatch):
+    """Incident 2026-12-28 15:44: while the bot had already asked for the phone, the user
+    typed the customer name. It must stay in the phone step — no extraction, no incident."""
+    calls = []
+    incidents = []
+
+    async def _never(*_a, **_kw):
+        calls.append(1)
+        return None
+
+    async def _capture(**kwargs):
+        incidents.append(kwargs)
+
+    update = _text_update("Trần thái châu")
+    context = _order_context(test_db)
+    import time as _time
+
+    context.user_data["await_phone_draft"] = {
+        "extracted": ExtractedOrder(customer_name="Trần Thái Châu", items_text="2 băng").model_dump(),
+        "expires_at": _time.time() + 600,
+    }
+    monkeypatch.setattr("src.bot.handlers.ingest.extract_order_from_text", _never)
+    monkeypatch.setattr("src.services.incident.report_incident", _capture)
+
+    await handle_text_order(update, context)
+
+    assert calls == []
+    assert incidents == []
+    assert "await_phone_draft" in context.user_data
+    assert "SỐ ĐIỆN THOẠI" in update.message.reply_text.call_args[0][0]
+
+
+@pytest.mark.asyncio
+async def test_single_field_alone_files_no_incident(test_db, monkeypatch):
+    """A bare customer name is not a failed order: no incident line (2026-12-28 15:44)."""
+    incidents = []
+
+    async def _capture(**kwargs):
+        incidents.append(kwargs)
+
+    update = _text_update("Trần thái châu")
+    context = _order_context(test_db)
+    monkeypatch.setattr("src.services.incident.report_incident", _capture)
+    monkeypatch.setattr(
+        "src.bot.handlers.ingest.extract_order_from_text",
+        AsyncMock(return_value=ExtractedOrder(customer_name="Trần Thái Châu")),
+    )
+
+    await handle_text_order(update, context)
+
+    assert incidents == []
+
+@pytest.mark.asyncio
+async def test_status_label_while_waiting_for_phone_gets_list_guidance(test_db):
+    """A menu label must never be swallowed by the phone step: it still points at the list."""
+    from src.services.incident import USER_NOT_AN_ORDER
+
+    update = _text_update("Đơn chờ làm")
+    context = _order_context(test_db)
+    import time as _time
+
+    context.user_data["await_phone_draft"] = {
+        "extracted": ExtractedOrder(customer_name="Chị Lan").model_dump(),
+        "expires_at": _time.time() + 600,
+    }
+
+    await handle_text_order(update, context)
+
+    assert update.message.reply_text.call_args[0][0] == USER_NOT_AN_ORDER

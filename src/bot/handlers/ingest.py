@@ -6,6 +6,7 @@ import re
 import time
 import uuid
 from contextlib import nullcontext
+from datetime import datetime
 
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
 from telegram.ext import Application, ContextTypes
@@ -65,7 +66,77 @@ def _looks_like_status_list(text: str) -> bool:
     from src.db.connection import remove_accents
 
     key = " ".join(re.sub(r"[^a-z0-9 ]+", " ", remove_accents(text).lower()).split())
-    return key in _STATUS_LIST_PHRASES
+    if key in _STATUS_LIST_PHRASES:
+        return True
+    # Users paraphrase the labels ("Đơn chờ tạo mã" for "📑 Đã tạo mã đơn"). Any short
+    # "đơn chờ …" / "đơn đã …" phrase with no digits is still a status list, never an
+    # order: the 2026-12-28 15:41 incident filed a false missing-phone for exactly that.
+    tokens = key.split()
+    return (
+        len(tokens) <= 6
+        and tokens[0] == "don"
+        and len(tokens) > 1
+        and tokens[1] in ("cho", "da", "dang", "bom", "huy")
+    )
+
+
+_BARE_ORDER_ID = re.compile(r"^#?(\d{1,8})$")
+
+
+def _bare_order_id(text: str) -> int | None:
+    """Order id typed alone ("904"). Phones are 9-11 digits, so <=8 digits is unambiguous."""
+    match = _BARE_ORDER_ID.match(text.strip())
+    return int(match.group(1)) if match else None
+
+
+async def _reply_with_order_card(
+    update: Update, context: ContextTypes.DEFAULT_TYPE, order_id: int
+) -> None:
+    """Show the order detail card for a typed order id. Never an order draft, never an incident."""
+    from src.bot.keyboards import (
+        build_order_detail_keyboard,
+        render_order_detail_card,
+        to_vn_datetime,
+    )
+    from src.db.orders import get_order_by_id
+    from src.db.reminders import get_reminders_by_order_id
+
+    app_context = context.application.bot_data.get("app_context")
+    db = getattr(app_context, "db", None) if app_context else context.application.bot_data.get("db")
+    settings = context.application.bot_data.get("settings")
+    db_path = (
+        getattr(settings, "sqlite_db_path", "cassette_store.db")
+        if settings
+        else "cassette_store.db"
+    )
+
+    order = None
+    reminders = []
+    async with (nullcontext(db) if db else get_db_connection(db_path)) as active_db:
+        if active_db:
+            order = await get_order_by_id(active_db, order_id)
+            if order:
+                reminders = await get_reminders_by_order_id(active_db, order_id)
+
+    if not order:
+        await update.message.reply_text(
+            f"Em không thấy đơn <b>#{order_id}</b> ạ.\n"
+            "Bác bấm nút “🔍 Tra cứu đơn” ở dưới màn hình để tìm đơn nhé.",
+            parse_mode="HTML",
+        )
+        return
+
+    vn_dt = to_vn_datetime(order.created_at) if isinstance(order.created_at, datetime) else None
+    await update.message.reply_text(
+        text=render_order_detail_card(order, reminders=reminders),
+        reply_markup=build_order_detail_keyboard(
+            order,
+            date_str=vn_dt.strftime("%Y-%m-%d") if vn_dt else "",
+            page=1,
+            has_reminder=bool(reminders),
+        ),
+        parse_mode="HTML",
+    )
 
 
 async def _report_failure(
@@ -473,6 +544,22 @@ async def handle_text_order(update: Update, context: ContextTypes.DEFAULT_TYPE) 
                 restored.customer_phone = phone
                 await process_extracted_order(update, context, restored, raw_text=text)
                 return
+            # No phone and no number at all: the user is still filling the form field
+            # by field (a name, an address). Keep the draft and ask again — running the
+            # extractor here is what filed three incidents in a row on 2026-12-28.
+            if (
+                not any(ch.isdigit() for ch in text)
+                and len(text.split()) <= 6
+                and not _looks_like_status_list(text)
+            ):
+                known = html.escape(_known_fields_summary(
+                    ExtractedOrder.model_validate(pending["extracted"])
+                )) or "thông tin vừa rồi"
+                pending["expires_at"] = time.time() + PHONE_ONLY_ASK_TTL_SECONDS
+                await update.message.reply_text(
+                    USER_ASK_PHONE.format(known=known), parse_mode="HTML"
+                )
+                return
 
     # Check for active preview draft editing session (no timeout - ends on confirm or cancel)
     active_draft_id = context.user_data.get("active_draft_id")
@@ -633,6 +720,13 @@ async def handle_text_order(update: Update, context: ContextTypes.DEFAULT_TYPE) 
         await update.message.reply_text(USER_NOT_AN_ORDER, parse_mode="HTML")
         return
 
+    # An order id typed alone ("904") is a lookup of that order, not a new order: the
+    # 2026-12-28 15:38 incident answered it with "missing phone" and filed an incident.
+    typed_id = _bare_order_id(text)
+    if typed_id is not None:
+        await _reply_with_order_card(update, context, typed_id)
+        return
+
     # Hand-typed edit commands ("Sửa đơn 902 tiền thu Cod.220k") never reached the
     # mutation flow: edit mode was only armed by the ✏️ Sửa đơn menu button, so such
     # text went to new-order extraction and filed a false "missing phone" incident.
@@ -703,16 +797,23 @@ async def handle_text_order(update: Update, context: ContextTypes.DEFAULT_TYPE) 
         )
         await update.message.reply_text(USER_ORDER_NOT_FIXED)
 
+    # A single field typed on its own ("Trần thái châu") is not a failed order:
+    # 2026-12-28 15:44 filed an incident for exactly that. Report a missing phone only
+    # when the message carried real order content and merely missed the phone.
+    has_order_content = bool(
+        extracted.items_text or extracted.total_amount or extracted.shipping_address
+    )
     if not extracted.customer_phone:
         # One failure per message: report here, and let process_extracted_order know
         # not to file the same failure a second time under draft_build_no_phone.
-        await _report_failure(
-            update,
-            context,
-            "text_extraction_no_phone",
-            "Bóc đơn thiếu SĐT — không tạo được đơn",
-            text,
-        )
+        if has_order_content:
+            await _report_failure(
+                update,
+                context,
+                "text_extraction_no_phone",
+                "Bóc đơn thiếu SĐT — không tạo được đơn",
+                text,
+            )
 
     await process_extracted_order(
         update,
@@ -720,7 +821,7 @@ async def handle_text_order(update: Update, context: ContextTypes.DEFAULT_TYPE) 
         extracted,
         raw_text=text,
         photo_file_ids=[],
-        already_reported=not extracted.customer_phone,
+        already_reported=not extracted.customer_phone or not has_order_content,
     )
 
 
